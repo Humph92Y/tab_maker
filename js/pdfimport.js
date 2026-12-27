@@ -189,19 +189,33 @@ const PdfImport = (() => {
     return shapes.filter(s => !s.curve && s.w < 1.3 && s.h > 3 && (s.kind === 'S' || s.w < 1.3));
   }
 
+  // 여섯 줄을 가로지르는 스트로크 화살표. 선 길이만으로는 마디선과 구별할 수 없다.
+  function isStrokeArrow(v, tab, texts, shapes, notes) {
+    const {sp, top, bottom} = tab;
+    if (v.cx <= tab.x0 + sp || v.cx >= tab.x1 - sp ||
+        v.y1 > top + 1.5*sp || v.y0 < bottom - 1.5*sp) return false;
+    const nearby = notes.filter(n => n.x > v.cx + .3*sp && n.x < v.cx + 2*sp);
+    if (!nearby.some(n => nearby.some(o => o.s !== n.s && Math.abs(n.x-o.x) < .35*sp))) return false;
+    const atEnd = y => Math.min(Math.abs(y-v.y0), Math.abs(y-v.y1));
+    if (texts.some(t => /^[\uEB78\uEB7C↑↓▲▼]$/.test(t.str) &&
+        Math.abs(t.x + t.w/2 - v.cx) < .22*sp && atEnd(t.y) < sp)) return true;
+    return shapes.some(s => s.kind === 'F' && !s.curve && s.n === 3 &&
+      Math.abs(s.cx-v.cx) < .2*sp && s.w > .28*sp && s.w < 1.2*sp &&
+      s.h > .32*sp && s.h < 1.6*sp &&
+      s.pts?.some(([x,y]) => Math.abs(x-v.cx) < .12*sp && atEnd(y) < .18*sp));
+  }
+
   // ---------- 3. 한 타브 줄(시스템) 해석 ----------
   function parseSystem(tab, stdStaff, texts, shapes, ctx) {
     const sp = tab.sp, tol = sp * 0.55;
+    const embedded = ctx?.embedded && typeof TabNotation !== 'undefined' && typeof RhythmEngine !== 'undefined';
+    if (embedded) texts = TabNotation.splitDigits(tab, texts, shapes);
     const vs = verticals(shapes);
-    // 마디줄: 타브 줄 위~아래를 거의 다 덮는 세로선
-    let bars = vs.filter(v => v.y0 <= tab.bottom + sp * 0.3 && v.y1 >= tab.top - sp * 0.3 && v.cx > tab.x0 - 3 && v.cx < tab.x1 + 3).map(v => v.cx).sort((a, b) => a - b);
-    const bx = []; bars.forEach(x => { if (!bx.length || x - bx[bx.length - 1] > 4) bx.push(x); else bx[bx.length - 1] = Math.max(bx[bx.length - 1], x); });
-    if (!bx.length || bx[0] > tab.x0 + 8) bx.unshift(tab.x0);
-    if (bx[bx.length - 1] < tab.x1 - 8) bx.push(tab.x1);
     // 프렛 숫자
     const fontHs = [];
     const notes = [];
     texts.forEach(t => {
+      if (embedded && t.h > 1.45*sp && /^[36]$/.test(t.str)) return;
       const m = t.str.match(/^(\(?)(\d{1,2}|[Xx×])(\)?)$/) || t.str.match(/^<(\d{1,2})>$/);
       if (!m) return;
       const cy = t.y + t.h * 0.35;
@@ -217,6 +231,13 @@ const PdfImport = (() => {
     });
     const normalH = med(fontHs);
     notes.forEach(n => n.grace = n.h < normalH * 0.82);
+    // 마디줄: 타브 줄 위~아래를 거의 다 덮는 세로선 중 화살표 제외
+    const bars = vs.filter(v => v.y0 <= tab.bottom + sp * 0.3 && v.y1 >= tab.top - sp * 0.3 &&
+      v.cx > tab.x0 - 3 && v.cx < tab.x1 + 3 && !isStrokeArrow(v, tab, texts, shapes, notes))
+      .map(v => v.cx).sort((a, b) => a - b);
+    const bx = []; bars.forEach(x => { if (!bx.length || x - bx[bx.length - 1] > 4) bx.push(x); else bx[bx.length - 1] = Math.max(bx[bx.length - 1], x); });
+    if (!bx.length || bx[0] > tab.x0 + 8) bx.unshift(tab.x0);
+    if (bx[bx.length - 1] < tab.x1 - 8) bx.push(tab.x1);
     // 마디 나누기 + 박 묶기
     const measures = [];
     for (let i = 0; i + 1 < bx.length; i++) {
@@ -234,17 +255,18 @@ const PdfImport = (() => {
     }
     // 리듬을 어디서 읽을지: ① 타브 아래에 기둥·빔이 그려진 악보(Guitar Pro 등) → 타브 리듬
     // ② 아니면 바로 위 오선보가 이 기타의 오선보일 때만 오선보 리듬 (보컬 오선보 등 다른 악기면 쓰지 않음)
-    const strum = addStrumHeads(tab, shapes, texts, measures);
+    if (embedded) TabNotation.read(tab, measures, texts, shapes, RhythmEngine.geometry(tab, shapes, beamThick, beamYAt));
+    const strum = !embedded && addStrumHeads(tab, shapes, texts, measures);
     for (const m of measures) {
-      if (m.beats.length) continue;
+      if (embedded || m.beats.length) continue;
       const tokens = texts.filter(t=>t.x>m.x0 && t.x<m.x1 && t.y>tab.bottom-sp*.7 && t.y<tab.top+sp*.5);
       if (tokens.some(t=>/^\d+\.\d+$/.test(t.str))) m.rhythmWarning='소수점으로 적힌 하모닉스 위치를 읽지 못했어요.';
       else if (tokens.filter(t=>/^[a-p]$/i.test(t.str)).length>=2) m.rhythmWarning='숫자 대신 문자가 있는 타브예요. 운지와 길이를 확인하세요.';
     }
-    const local = !strum && typeof RhythmEngine !== 'undefined' &&
+    const local = embedded || !strum && typeof RhythmEngine !== 'undefined' &&
       RhythmEngine.recognize(tab, stdStaff, measures, texts, shapes, beamThick, beamYAt);
     const tr = !local && (strum || findTabRhythm(tab, shapes, measures));
-    if (ctx) ctx.rhythmSource = local ? measures[0].rhythmSource : tr ? 'tab' : stdStaff ? 'std' : 'none';
+    if (ctx) ctx.rhythmSource = local ? measures[0]?.rhythmSource : tr ? 'tab' : stdStaff ? 'std' : 'none';
     if (local) {
       if (DBG) for (const m of measures) for (const b of m.beats) {
         const r = b.beamReading;
@@ -274,12 +296,14 @@ const PdfImport = (() => {
     //  오선보 리듬이 없으면 빗금 자리에 박을 만들고 길이는 간격으로 추측(확인 표시)
     const tsl = strum ? strum.heads : !PROF.tabSlashes ? [] : slashHeads(shapes, s => s.cy < tab.top - sp * 0.5 && s.cy > tab.bottom + sp * 0.5 && s.cx > tab.x0 && s.cx < tab.x1, sp * 0.75);
     measures.forEach(m => {
+      if (embedded) return; // 타브 글자와 기둥을 직접 대응한 경우
       const xs = tsl.filter(s => s.cx > m.x0 + 1 && s.cx < m.x1 - 1);
       if (!xs.length && !m.beats.some(b => b.slash)) return;
       m.tabSlashes = xs.length;
       if (!m.beats.some(b => b.slash) && (!ctx || ctx.rhythmSource !== 'std')) { xs.forEach(s => m.beats.push({ x: s.cx, notes: [], slash: true })); m.beats.sort((p, q) => p.x - q.x); }
     });
-    readTechniques(measures, tab, stdStaff, texts, shapes);
+    readTechniques(measures, tab, stdStaff, texts, embedded ? shapes.filter(s =>
+      s.curve || s.kind !== 'F' || s.n !== 4) : shapes);
     for (const m of measures) for (const end of m.bendEnds || []) {
       const prev = m.beats.filter(b => b.x < end.x).at(-1);
       if (prev && prev.notes.length === 1 && prev.notes[0].bend && end.dur &&
@@ -290,10 +314,31 @@ const PdfImport = (() => {
     // 겹세로줄·도돌이표 사이의 좁은 빈칸(음·쉼표 없음)은 마디가 아님. 그 안의 박자표는 다음 마디로 넘김
     const out = [];
     measures.forEach((m, k) => {
+      if (m.beats.length && !m.rests.length && m.beats.every(b => !b.dur && !b.grace)) {
+        m.counts = countGrid(m, tab, texts);
+      }
       if (!m.beats.length && !m.rests.length && m.x1 - m.x0 < tab.sp * 6) { const nx = measures[k + 1]; if (nx && m.tsMark && !nx.tsMark) nx.tsMark = m.tsMark; if (nx && m.sysFirst) nx.sysFirst = true; return; }
       out.push(m);
     });
     return out;
+  }
+
+  // A complete, aligned counting row is stronger evidence than proportional spacing.
+  // No implicit rest at the start, no use of partial rows or vocal staff notes.
+  function countGrid(m, tab, texts) {
+    const sp = tab.sp;
+    const row = texts.filter(t => t.y > tab.top + .15*sp && t.y < tab.top + 2*sp &&
+      t.x + t.w/2 > m.x0 && t.x + t.w/2 < m.x1 && /^[1-4&]$/.test(t.str))
+      .sort((a,b) => (a.x + a.w/2) - (b.x + b.w/2));
+    if (row.map(t => t.str).join('') !== '1&2&3&4&' ||
+        row.some(t => Math.abs(t.y - row[0].y) > .22*sp)) return null;
+    const xs = row.map(t => t.x + t.w/2);
+    const step = (xs[7] - xs[0])/7;
+    if (step <= 0 || xs.some((x,i) => Math.abs(x - xs[0] - step*i) > step*.35)) return null;
+    const pos = m.beats.map(b => xs.findIndex(x => Math.abs(x - b.x) < Math.min(.48*sp, .32*step)));
+    if (pos[0] !== 0 || pos.some((p,i) => i && p <= pos[i-1])) return null;
+    const ticks = pos.map((p,i) => ((pos[i+1] ?? 8)-p)*240);
+    return ticks.every(t => T2D[t]) ? ticks : null;
   }
 
   // Mixed voicings and rhythmic slashes share the TAB's own rhythm.
@@ -1067,8 +1112,10 @@ const PdfImport = (() => {
   // 바꾸는 경우는 (1) 리듬 정보가 아예 없는 마디(간격으로 추측), (2) 길이를 못 읽은 음,
   // (3) 모양이 애매한 쉼표(4분/16분 후보) 중 박자 합에 맞는 쪽 고르기 뿐이고, 모두 이유를 기록한다.
   const tickName = t => { const q = t / 480; return (Math.round(q * 100) / 100) + '박'; };
-  function fitMeasure(m, cap, warnings, label) {
+  function fitMeasure(m, cap, warnings, label, meter) {
+    if (m.rhythmSource === 'embedded-tab') TabNotation.resolve(m, cap, meter, tk, rtk);
     const why = m.why = [];
+    if (m.cue) { why.push('괄호 안의 별도 연주를 제외하고 아래 성부를 읽었어요. 원본과 비교하세요.'); m.guessed=true; }
     if (m.rhythmWarning) { why.push(m.rhythmWarning); m.guessed = true; }
     if (m.beats.some(b => b.tremolo)) {
       why.push('기둥을 가로지르는 트레몰로 빗금이 있어요. 기본 길이와 반복 주법을 확인하세요.');
@@ -1102,7 +1149,22 @@ const PdfImport = (() => {
     const unkB = m.beats.filter(b => !b.grace && !b.dur);
     if (unkB.length && !m.beats.some(b => b.measured)) {
       // 오선보 리듬 정보가 없음(타브만 있는 악보 등): 간격으로 추측
-      if (quantizeBySpacing(items, m, cap)) { m.spaced = true; why.push('오선보 리듬이 없어서 숫자 간격으로 길이를 추측했어요'); }
+      const plain = meter?.[0] === 4 && meter[1] === 4 && !m.rests.length && !m.rhythmWarning &&
+        m.beats.every(b => b.notes?.length && !b.dur && !b.dot && !b.grace && !b.slash &&
+          !b.trip && !b.quint && !b.tremolo && !b.tieFromPrev);
+      const counts = plain && cap === 1920 && m.counts;
+      const ticks = counts || (plain && typeof TabSpacing !== 'undefined' &&
+        TabSpacing.predict(items.map((it,i) => (items[i+1]?.x ?? m.x1) - it.x), cap));
+      if (ticks) {
+        items.forEach(({b},i) => {
+          const [d,dot] = T2D[ticks[i]];
+          b.dur = d; b.dot = !!dot; b.guessDur = true;
+        });
+        m.spaced = true;
+        why.push(counts ? '타브 위에 적힌 박자 숫자와 & 위치로 길이를 추정했어요. 원본과 비교하세요.' :
+          '길이 기호가 없어 학습 모델이 타브 숫자 간격으로 박자를 추정했어요. 원본과 비교하세요.');
+      }
+      else if (quantizeBySpacing(items, m, cap)) { m.spaced = true; why.push('오선보 리듬이 없어서 숫자 간격으로 길이를 추측했어요'); }
       else { unkB.forEach(b => { b.dur = 8; b.guessDur = true; }); why.push('오선보 리듬이 없어서 길이를 8분음표로 임시로 넣었어요'); }
       m.guessed = true; s = sum();
     } else if (unkB.length) {
@@ -1157,7 +1219,7 @@ const PdfImport = (() => {
     let info = null; try { info = (await doc.getMetadata()).info; } catch (e) { info = null; }
     setProfile(opts && opts.profile || detectSource(info));
     let publisher = detectPublisher(info);
-    let imgPages = 0;
+    let imgPages = 0, embedded = false, parts = 1;
     const sysList = []; const meta = { title: '', artist: '', bpm: 100, tuning: 'standard' };
     for (let p = 1; p <= doc.numPages; p++) {
       if (onProgress) onProgress(p, doc.numPages);
@@ -1168,6 +1230,8 @@ const PdfImport = (() => {
       if (images && shapes.length < 20 && texts.length < 5) imgPages++;
       const staves = findStaves(shapes);
       const tabs = staves.filter(s => s.type === 'tab');
+      if (typeof TabNotation !== 'undefined' && typeof RhythmEngine !== 'undefined')
+        embedded ||= TabNotation.signature(tabs, texts);
       if (p === 1) {
         const firstTop = staves.length ? staves[0].top + staves[0].sp * 12 : 0;
         const head = texts.filter(t => t.y > firstTop && !/^\d+\/\d+$/.test(t.str) && t.str.charCodeAt(0) < 0xE000);
@@ -1191,10 +1255,35 @@ const PdfImport = (() => {
           }
         }
         const tun = texts.map(t => t.str).join(' ');
+        const credit = embedded && head.find(t => t.str==='노래');
+        if (credit) {
+          const artist = head.filter(t=>Math.abs(t.y-credit.y)<1 && t.x<credit.x && credit.x-t.x<credit.h*15)
+            .sort((a,b)=>a.x-b.x).map(t=>t.str).join(' ');
+          if (artist) meta.artist=artist;
+        }
         if (/drop\s*d/i.test(tun)) meta.tuning = 'dropD';
         else if (/drop\s*c/i.test(tun)) meta.tuning = 'dropC';
         else if (/(half|1\/2)\s*step\s*down|tune\s*down\s*(half|1\/2)|E♭|Eb\s*tuning|반음\s*(내림|다운)/i.test(tun)) meta.tuning = 'halfDown';
         else if (/(full|whole|1)\s*step\s*down|tune\s*down\s*(full|whole|1)\s*step|D\s*standard|온음\s*(내림|다운)/i.test(tun)) meta.tuning = 'wholeDown';
+      }
+      if (embedded) {
+        const rows = TabNotation.systems(staves, shapes, texts);
+        for (const {tabs:tracks, std, number} of rows) {
+          if (!tracks.length && !number) continue;
+          parts = Math.max(parts, tracks.length);
+          const lower = opts?.tabPart === 2;
+          const tab = tracks[lower && tracks.length>1 ? 1 : 0];
+          let ms = tab ? parseSystem(tab, std, texts, shapes, {embedded, collectBeams:opts?.collectBeams}) :
+            TabNotation.tacet(std, shapes);
+          if (!ms.length) continue;
+          if (tab) TabNotation.chords(std,tab,ms,texts);
+          const tempo = TabNotation.tempo(std, texts);
+          if (tempo && !sysList.length) { meta.bpm = tempo; delete meta.tempo; }
+          else if (tempo) ms[0].bpm = tempo;
+          ms.forEach(m => {m.page=p;m.sysTop=(std||tab).top;m.sysBot=(tab||std).bottom;});
+          sysList.push({page:p,measures:ms,hasStd:!!std,number,parts:tracks.length});
+        }
+        continue;
       }
       // 시스템별로 첫 번째 타브만 사용 (여러 악기가 있으면 맨 위 기타)
       const seen = [];
@@ -1219,7 +1308,14 @@ const PdfImport = (() => {
     song.title = meta.title || '불러온 악보'; song.artist = meta.artist; song.bpm = meta.bpm; song.tuning = meta.tuning;
     if (meta.tempo && (meta.tempo.unit !== 4 || meta.tempo.dot)) song.tempoMark = meta.tempo; // 원본 템포 표기 (예: ♪ = 154)
     song.view.perLine = 4;
-    const allM = []; sysList.forEach(s => s.measures.forEach(m => allM.push(m)));
+    const allM = [];
+    for (const system of sysList) for (const m of system.measures) {
+      if (parts>1 && opts?.tabPart===2 && system.parts===1) {
+        m.beats=[];m.rests=[{x:(m.x0+m.x1)/2,dur:1,known:true}];
+        m.rhythmWarning='아래 타브가 생략된 구간을 온마디 쉼표로 표시했어요.';
+      }
+      allM.push(m);
+    }
     if (allM.some(m => m.beats.some(b => b.slash))) song.view.strumChords = true;
     if (!allM.length && imgPages === doc.numPages && opts?.readScans) {
       try {
@@ -1269,12 +1365,13 @@ const PdfImport = (() => {
       // 못갖춘마디(첫 마디가 짧음)
       let pickup = null;
       if (i === 0 && allM.length > 1) { const r = meterSample(m); if (r > 0 && r < cap && !m.rests.length) { pickup = r % 480 === 0 ? [r / 480, 4] : [r / 240, 8]; cap = r; } }
-      fitMeasure(m, cap, warnings, i + 1);
+      fitMeasure(m, cap, warnings, i + 1, curTs);
       if (m.tsWhy) { m.why.push(m.tsWhy); m.guessed = true; }
       // 오선보 빗금 수와 타브 빗금 수가 다르면 확인 필요
       if (m.tabSlashes != null) { const ns = m.beats.filter(b => b.slash).length; if (ns !== m.tabSlashes) { m.why.push(`빗금(리듬 슬래시) 개수가 오선보 ${ns}개, 타브 ${m.tabSlashes}개로 달라요`); m.guessed = true; } }
       if (DBG) DBG.push({ measure: i + 1, page: m.page, x0: m.x0, x1: m.x1, top: m.sysTop, bottom: m.sysBot, why: m.why });
       const nm = newMeasure();
+      if (m.bpm) nm.bpm = m.bpm;
       const prevTs = i === 0 ? null : (song.measures[i - 1] && measureTs(song, i - 1));
       if (i === 0) { song.ts = curTs; if (pickup) nm.ts = pickup; }
       else if (!prevTs || prevTs[0] !== curTs[0] || prevTs[1] !== curTs[1]) nm.ts = curTs.slice();
@@ -1284,6 +1381,8 @@ const PdfImport = (() => {
         // dm = 원본에서 읽은 길이 → 편집기의 자동 리듬 맞춤이 몰래 바꾸지 않음
         if (it.rest) { const b = newBeat(it.rest.dur); b.dot = it.rest.dot === 2 ? 2 : !!it.rest.dot; if (!m.spaced) b.dm = true; nm.beats.push(b); return; }
         const src = it.b; const b = newBeat(src.dur || 8); b.dot = src.dot === 2 ? 2 : !!src.dot; b.trip = !!src.trip && !src.quint; if (src.grace) b.grace = true;
+        if (src.printed) b.printedChord=src.printed.name;
+        if (src.sext) b.sext=true;
         if (beamSamples && src.beamReading?.ink && m.rhythmSource !== 'voices' && !m.spaced) {
           beamSamples.push({ mi:i, bi:nm.beats.length, profile:src.beamReading.ink.map(x=>Math.round(x*1000)/1000) });
         }
@@ -1293,7 +1392,7 @@ const PdfImport = (() => {
         if (src.slash) {
           // 리듬 빗금: 바로 앞 화음(숫자)을 이 리듬으로 다시 침. 앞 화음이 없으면 빈 빗금으로 두고 확인 표시
           b.slash = true;
-          if (prevNotes) prevNotes.forEach(p => { const nn = newNote(p.s, p.f); if (p.dead) nn.dead = true; b.notes.push(nn); });
+          if (prevNotes) prevNotes.forEach(p => { const nn = newNote(p.s, p.f); if (p.dead) nn.dead = true; if (src.stac) nn.stac = true; if (src.linked) nn.tie=true; b.notes.push(nn); });
           else { m.why.push('앞 화음이 없는 빗금이 있어요'); nm.check = true; nm.checkWhy = m.why.slice(); }
           nm.beats.push(b); return;
         }
@@ -1312,6 +1411,7 @@ const PdfImport = (() => {
           if (n.pm) nn.pm = true; if (n.lr) nn.lr = true;
           if (n.paren) nn._paren = true;
           if (src.stac) nn.stac = true;
+          if (n.tie) nn.tie = true;
           b.notes.push(nn);
         });
         if (b.notes.length && !b.grace) prevNotes = b.notes;
@@ -1332,7 +1432,7 @@ const PdfImport = (() => {
         page:m.page, left:m.x0, right:m.x1, top:m.sysTop, bottom:m.sysBot
       }]))
     } : undefined;
-    return { song, warnings, original, beamSamples, publisher, source: PROF.name, systems: sysList.length, pages: doc.numPages, noStd: sysList.filter(s => !s.hasStd).length, debug: DBG || undefined };
+    return { song, warnings, original, beamSamples, publisher, parts, source: PROF.name, systems: sysList.length, pages: doc.numPages, noStd: sysList.filter(s => !s.hasStd).length, debug: DBG || undefined };
   }
 
   // _test: 자동 테스트용 내부 함수 (앱에서는 쓰지 않음)

@@ -8,15 +8,15 @@ const FilmRender = (() => {
   const center = (n) => (n > 0 ? lerp(fret(n - 1), fret(n), 0.6) : -16);
   const angle = -0.526;
   function plan(song, opts) {
-    const { flat, base, tk, bars, total } = playbackPlan(song, opts);
+    const { flat, base, tk, span, bars, total } = playbackPlan(song, opts);
     const lead = flat[0]?.beat.grace ? 0.07 : 0;
     const beats = flat
       .map(({ beat, mi, onset, ticks }) => ({
         t: lead + tk(onset - base) - (beat.grace ? 0.07 : 0),
-        d: beat.grace ? 0.07 : tk(ticks),
+        d: beat.grace ? 0.07 : span(onset - base, ticks),
         mi,
         chord: strumLabel(song, song.measures[mi], beat),
-        notes: beat.notes.map((n) => ({ ...n, hold: n.holdTicks > 0 && n.holdTicks <= 7680 ? tk(n.holdTicks) : 0 }))
+        notes: beat.notes.map((n) => ({ ...n, hold: n.holdTicks > 0 && n.holdTicks <= 7680 ? span(onset - base, n.holdTicks) : 0 }))
       }))
       .sort((a, b) => a.t - b.t);
     const played = beats.filter((b) => b.notes.length);
