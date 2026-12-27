@@ -59,7 +59,7 @@
     $('filmInfo').textContent = [
       song.title,
       bar.mi + 1 + '마디',
-      Math.round(song.bpm * plan.opts.speed) + ' BPM'
+      Math.round(bar.bpm * plan.opts.speed) + ' BPM'
     ].join('  ·  ');
   }
   function setPlaying(on) {

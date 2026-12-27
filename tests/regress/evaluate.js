@@ -31,7 +31,7 @@ function engine() {
   if (ctx) return ctx;
   ctx = { console, Math, JSON, Set, Map, module: {}, require };
   vm.createContext(ctx);
-  const modules = ['model','beam-model','rhythm-engine','spacing-model','spacing','pdfimport'].map(name=>path.join(ENGINE_ROOT,'js',name+'.js'));
+  const modules = ['model','beam-model','rhythm-engine','spacing-model','spacing','stem-model','tab-notation','pdfimport'].map(name=>path.join(ENGINE_ROOT,'js',name+'.js'));
   vm.runInContext(modules.filter(f=>fs.existsSync(f)).map(f=>fs.readFileSync(f,'utf8')).join(';\n')+';this.P = PdfImport;', ctx);
   pdfjs = require(path.join(ROOT, 'lib/pdf.min.js'));
   pdfjs.GlobalWorkerOptions.workerSrc = path.join(ROOT, 'lib/pdf.worker.min.js');

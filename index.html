@@ -46,6 +46,11 @@
     </div><div class="rl">파일</div></div>
     <div class="rg"><div class="rb">
       <button id="bImportPdf" class="tall" title="PDF 또는 6줄 타브 이미지(PNG, JPG, WebP)에서 코드와 빗금 또는 오선이 있는 단선율을 인식"><span class="ic">📥</span>PDF·이미지 불러오기</button>
+        <label title="같은 마디에 타브 두 단이 함께 인쇄된 PDF에서 가져올 위치">기타 파트
+          <select id="pdfPart" aria-label="PDF 기타 파트">
+            <option value="1">위 타브</option><option value="2">아래 타브</option>
+          </select>
+        </label>
     </div><div class="rl">자동 인식</div></div>
     <div class="rg"><div class="rb">
       <button id="bPdf" class="tall" title="Ctrl+P"><span class="ic">🖨</span>PDF 저장</button>
@@ -503,6 +508,8 @@
 <script src="js/rhythm-engine.js"></script>
 <script src="js/spacing-model.js"></script>
 <script src="js/spacing.js"></script>
+<script src="js/stem-model.js"></script>
+<script src="js/tab-notation.js"></script>
 <script src="js/pdfimport.js"></script>
 <script src="js/tab-digits.js"></script>
 <script src="js/raster-tab.js"></script>

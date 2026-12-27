@@ -55,6 +55,7 @@ function tabChordName(song, beat) {
   return '';
 }
 function strumLabel(song, measure, beat) {
+  if (beat.printedChord && beat.notes.length) return beat.printedChord;
   if (beat.slash || beat.notes.length < 3) return '';
   return song.view?.strumChords || measure.beats.some(b => b.slash) ? tabChordName(song, beat) : '';
 }

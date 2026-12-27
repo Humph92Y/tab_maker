@@ -1013,7 +1013,7 @@ $('pdfInput').onchange = async e => {
       if (window.pdfjsLib.GlobalWorkerOptions) window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
       const buf = new Uint8Array(await f.arrayBuffer());
       copy = OmrLog.isOn() ? buf.slice() : null;
-      r = await PdfImport.importPdf(window.pdfjsLib, buf, (p, n) => { bt.textContent = `악보 인식 중... (${p} / ${n} 페이지)`; }, { preview:true, readScans:StrumImage.readScans, collectBeams:!!copy });
+      r = await PdfImport.importPdf(window.pdfjsLib, buf, (p, n) => { bt.textContent = `악보 인식 중... (${p} / ${n} 페이지)`; }, { preview:true, readScans:StrumImage.readScans, collectBeams:!!copy, tabPart:+$('pdfPart').value });
     }
     originalPdf?.doc.destroy().catch(() => {});
     originalPdf = r.original;
@@ -1030,8 +1030,11 @@ $('pdfInput').onchange = async e => {
       return;
     }
     const chk = song.measures.filter(m => m.check).length;
+    const partInfo = r.parts>1 ? '기타 파트 ' + ($('pdfPart').value==='2' ? '아래' : '위') +
+      ' 타브 · 다른 파트는 파일 탭에서 선택한 후 PDF를 다시 열어 주세요.\n' : '';
+    const tempoInfo = song.measures.flatMap((m,i) => m.bpm ? [(i+1)+'마디 '+m.bpm+' BPM'] : []);
     status(`"${song.title}" 악보를 불러왔어요: ${song.measures.length}마디. ${chk ? `⚠ 표시된 ${chk}마디는 원본과 한 번 비교해 주세요.` : '박자 합 경고가 없어요. 음 길이와 주법은 원본과 비교해 주세요.'}`);
-    alert(`✅ PDF 인식 완료\n\n제목: ${song.title}\n마디: ${song.measures.length}개\n빠르기: ${tempoText(song)}${song.tempoMark ? ` (4분음표 기준 ${song.bpm} BPM)` : ' BPM'}\n박자: ${song.ts[0]}/${song.ts[1]} · 튜닝: ${TUNINGS[song.tuning].name}\n\n${chk ? `⚠ 주황색 마디 번호(${chk}개)는 박자 합이 안 맞거나 일부 길이를 추측한 곳이에요.\n원본에서 읽은 길이는 그대로 두었으니, 원본과 비교해서 필요하면 고쳐 주세요.` : '박자 합 경고가 없어요. 음 길이와 주법은 원본과 비교해 주세요.'}\n\n(되돌리려면 Ctrl+Z)`);
+    alert(`✅ PDF 인식 완료\n\n${partInfo}${tempoInfo.length ? '빠르기 변화 ' + tempoInfo.join(', ') + '\n' : ''}제목: ${song.title}\n마디: ${song.measures.length}개\n빠르기: ${tempoText(song)}${song.tempoMark ? ` (4분음표 기준 ${song.bpm} BPM)` : ' BPM'}\n박자: ${song.ts[0]}/${song.ts[1]} · 튜닝: ${TUNINGS[song.tuning].name}\n\n${chk ? `⚠ 주황색 마디 번호(${chk}개)는 박자 합이 안 맞거나 일부 길이를 추측한 곳이에요.\n원본에서 읽은 길이는 그대로 두었으니, 원본과 비교해서 필요하면 고쳐 주세요.` : '박자 합 경고가 없어요. 음 길이와 주법은 원본과 비교해 주세요.'}\n\n(되돌리려면 Ctrl+Z)`);
   } catch (err) {
     console.error(err);
     if (image || err.message === 'NO_STRUM') {

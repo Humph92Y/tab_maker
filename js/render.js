@@ -96,7 +96,7 @@ function renderScore(el, song, st) {
       else if (prob === 'under') { cls += ' under'; tip = '박자가 모자라요 · 눌러서 해결 방법 보기'; }
       else if (prob === 'check') { cls += ' under'; tip = '자동 인식한 마디예요. 원본과 한 번 확인해 주세요'; }
       o += `<text x="${mm.x + 3}" y="${R.numY}" class="${cls}" data-measure="${mi}">${mi + 1}${tip ? ' ⚠' : ''}<title>${tip || '마디 설정'}</title></text>`;
-      if (m.section) o += `<text x="${mm.x + 26}" y="${R.numY}" class="section">${esc(m.section)}</text>`;
+      if (m.section || m.bpm) o += `<text x="${mm.x + 26}" y="${R.numY}" class="section">${esc([m.section,m.bpm && "♩ = " + m.bpm].filter(Boolean).join(" · "))}</text>`;
       if (!print) o += `<rect class="hit" x="${mm.x}" y="0" width="${Math.max(24, mm.sw * 0.4)}" height="20" data-measure="${mi}"/>`;
       if (mm.showTs) {
         const tx = mm.x + 15;
@@ -127,7 +127,7 @@ function renderScore(el, song, st) {
         // 피킹 표기
         const pk = b.pick || (view.picks ? b.pa : null);
         if (pk && !rest) o += pickGlyph(cx, R.pickY, pk, !!b.pick);
-        if (!pk && b.notes.length >= 3) {
+        if (!pk && (b.printedChord || b.notes.length >= 3)) {
           const name = strumLabel(song, m, b);
           if (name) o += `<text class="tab-chord" x="${cx}" y="${R.pickY}" text-anchor="middle" font-size="13" font-weight="700">${esc(name)}</text>`;
         }
@@ -265,7 +265,7 @@ function rhythm(info, ts) {
   let run = [], group = 3;
   const flushTrip = () => { for (let i = 0; i < run.length; i += group) { const ch = run.slice(i, i + group); const mx = (ch[0].cx + ch[ch.length - 1].cx) / 2; o += `<text x="${mx}" y="${B + 13}" class="trip">${group}</text>`; if (ch.length > 1) o += `<path d="M${ch[0].cx},${B + 6} v3 H${mx - 5} M${mx + 5},${B + 9} H${ch[ch.length - 1].cx} v-3" class="tbr"/>`; } run = []; };
   info.forEach(it => {
-    const size = it.b.quint ? 5 : it.b.trip ? 3 : 0;
+    const size = it.b.quint ? 5 : it.b.trip ? it.b.sext ? 6 : 3 : 0;
     if (size !== group) flushTrip();
     if (size) { group = size; run.push(it); }
   });

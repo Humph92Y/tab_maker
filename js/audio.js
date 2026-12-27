@@ -4,16 +4,32 @@
 
 // 실시간 재생과 영상은 같은 악보 시계를 사용한다. 빈 마디와 못갖춘마디도 포함한다.
 function playbackPlan(song, opts) {
-  const tk = ticks => ticks / 480 * 60 / (song.bpm * opts.speed);
+  // 마디별 템포 지도. 구간 재생도 이전 마디의 마지막 빠르기부터 이어진다.
+  let bpm = song.bpm;
+  const changes = [];
+  const tk = ticks => {
+    let k = changes.length - 1;
+    while (k > 0 && changes[k].tick > ticks) k--;
+    const a = changes[k];
+    return a ? a.t + (ticks - a.tick) / 480 * 60 / (a.bpm * opts.speed) : 0;
+  };
+  const span = (on, length) => tk(on + length) - tk(on);
   const flat = flatBeats(song).filter(fb => fb.mi >= opts.from && fb.mi <= opts.to);
   let base = 0, endTick = 0;
   const bars = [];
   for (let mi = 0; mi <= opts.to && mi < song.measures.length; mi++) {
     const ticks = Math.max(measureFill(song.measures[mi]), measureCapacity(measureTs(song, mi)));
+    const mark = song.measures[mi].bpm;
+    if (Number.isFinite(mark) && mark >= 20 && mark <= 400) bpm = mark;
     if (mi < opts.from) base += ticks;
-    else { bars.push({ mi, t: tk(endTick) }); endTick += ticks; }
+    else {
+      const t = tk(endTick);
+      if (changes.at(-1)?.bpm !== bpm) changes.push({ tick: endTick, t, bpm });
+      bars.push({ mi, t, bpm });
+      endTick += ticks;
+    }
   }
-  return { flat, base, tk, bars, total: tk(endTick) };
+  return { flat, base, tk, span, bars, total: tk(endTick) };
 }
 
 function createTabPlayer(offlineContext) {
@@ -225,9 +241,9 @@ function createTabPlayer(offlineContext) {
   // 곡 → 재생 일정 만들기
   function schedulePass(song, opts, t0) {
     const tuning = TUNINGS[song.tuning].midi;
-    const { flat, tk, base, total } = playbackPlan(song, opts);
+    const { flat, tk, span, base, total } = playbackPlan(song, opts);
     if (!flat.length) return 0;
-    const beats = flat.map(fb => ({ id: fb.beat.id, mi: fb.mi, t: t0 + tk(fb.onset - base), d: tk(fb.ticks) }));
+    const beats = flat.map(fb => ({ id: fb.beat.id, mi: fb.mi, t: t0 + tk(fb.onset - base), d: span(fb.onset - base, fb.ticks) }));
     // 메트로놈
     if (opts.metronome) {
       let tick = 0;
@@ -241,7 +257,7 @@ function createTabPlayer(offlineContext) {
     const index = new Map(); flat.forEach((fb, i) => index.set(fb.beat.id, i));
     flat.forEach((fb, i) => {
       const b = fb.beat; if (isRest(b)) return;
-      const bt = t0 + tk(fb.onset - base) - (b.grace ? 0.07 : 0), bd = b.grace ? 0.07 : tk(fb.ticks);
+      const bt = t0 + tk(fb.onset - base) - (b.grace ? 0.07 : 0), bd = b.grace ? 0.07 : span(fb.onset - base, fb.ticks);
       // 코드는 피킹 방향으로 살짝 시간차(스트럼)
       const ordered = b.notes.slice().sort((x, y) => y.s - x.s);
       const dir = (b.pick || b.pa) === 'u' ? -1 : 1;
@@ -259,7 +275,7 @@ function createTabPlayer(offlineContext) {
         if (n.pm) { v.filter = { type: 'lowpass', freq: 750 }; v.decay = 0.09; }
         if (n.slide === 'in') { v.startSemi = -4; for (let s = -3; s <= 0; s++) v.events.push({ t: st + (s + 4) * 0.02, semi: s }); }
         // 레가토 체인 따라가기
-        const sustain = n.holdTicks > 0 && n.holdTicks <= 7680 ? tk(n.holdTicks) : bd;
+        const sustain = n.holdTicks > 0 && n.holdTicks <= 7680 ? span(fb.onset - base, n.holdTicks) : bd;
         let cur = n, curSemi = 0, curT = st, curD = sustain, curMi = fb.mi, curBi = fb.bi;
         let endT = bt + sustain;
         const applyTech = (note, t, d, semi) => {
@@ -280,7 +296,7 @@ function createTabPlayer(offlineContext) {
           const nx = nextOnString(song, curMi, curBi, cur.s);
           if (!nx || !index.has(nx.beat.id)) break;
           const nfb = flat[index.get(nx.beat.id)];
-          const nt = t0 + tk(nfb.onset - base), nd = tk(nfb.ticks);
+          const nt = t0 + tk(nfb.onset - base), nd = span(nfb.onset - base, nfb.ticks);
           const target = nx.note.f - n.f;
           if (cur.slide === 'to') {
             const span = Math.min(0.12, (nt - curT) * 0.5); const steps = Math.abs(target - curSemi) || 1;
@@ -294,7 +310,7 @@ function createTabPlayer(offlineContext) {
         let tieNext = nextOnString(song, curMi, curBi, n.s);
         while (tieNext && tieNext.note.tie && index.has(tieNext.beat.id)) {
           const tfb = flat[index.get(tieNext.beat.id)];
-          consumed.add(tieNext.note.id); endT = t0 + tk(tfb.onset - base) + tk(tfb.ticks);
+          consumed.add(tieNext.note.id); endT = t0 + tk(tfb.onset - base) + span(tfb.onset - base, tfb.ticks);
           tieNext = nextOnString(song, tieNext.mi, tieNext.bi, n.s);
         }
         if (n.lr) { const nxs = nextOnString(song, curMi, curBi, n.s); endT = nxs && index.has(nxs.beat.id) ? t0 + tk(flat[index.get(nxs.beat.id)].onset - base) : endT + 2.5; }
@@ -316,7 +332,8 @@ function createTabPlayer(offlineContext) {
     clearInterval(pumpTimer); pumpTimer = setInterval(pump, 250);
     let t = ctx.currentTime + 0.15;
     if (opts.countIn) {
-      const ts = measureTs(song, opts.from), spq = 60 / (song.bpm * opts.speed), unit = spq * 4 / ts[1];
+      const initial = playbackPlan(song, opts).bars[0]?.bpm || song.bpm;
+      const ts = measureTs(song, opts.from), spq = 60 / (initial * opts.speed), unit = spq * 4 / ts[1];
       for (let k = 0; k < ts[0]; k++) click(t + k * unit, k === 0);
       t += unit * ts[0];
     }
