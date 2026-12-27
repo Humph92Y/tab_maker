@@ -29,12 +29,12 @@ const RhythmEngine = (() => {
   }
 
   // A stem is identified by its head-side endpoint, not by a global baseline.
-  function geometry(st, shapes, beamThick, beamYAt) {
+  function geometry(st, shapes, beamThick, beamYAt, maxStem = 9) {
     const sp = st.sp;
     const inZone = (s) =>
       !s.curve && s.y0 > st.bottom - 8 * sp && s.y1 < st.top + 8 * sp && s.x1 > st.x0 && s.x0 < st.x1;
     const local = shapes.filter(inZone);
-    const vertical = local.filter((s) => s.w < sp * 0.21 && s.h >= sp * 1.1 && s.h <= sp * 9);
+    const vertical = local.filter((s) => s.w < sp * 0.21 && s.h >= sp * 1.1 && s.h <= sp * maxStem);
     const beams = [];
     for (const b of local) {
       if (b.w < sp * 0.55 || b.h > b.w * 0.86 + sp * 0.6) continue;
@@ -84,7 +84,7 @@ const RhythmEngine = (() => {
     if (read.uncertain) b.guessDur = true;
   }
 
-  function direct(tab, measures, g) {
+  function direct(tab, measures, g, ink) {
     const sp = tab.sp,
       found = [];
     const beats = measures.flatMap((m) => m.beats).filter((b) => !b.grace);
@@ -107,6 +107,41 @@ const RhythmEngine = (() => {
         }
       }
       if (candidates.length) found.push(candidates.sort((a, b) => a.score - b.score)[0]);
+    }
+    // A separate horizontal rhythm row is owned by readTabRhythm. Its
+    // rests and dots may be below the strings, outside the inline zone.
+    const below = found.filter((a) => a.dir < 0 && a.v.y0 < tab.bottom - sp * 0.4);
+    const detached =
+      below.length >= 3 &&
+      below.length >= found.length * 0.8 &&
+      below.some(
+        (a) => below.filter((b) => Math.abs(a.v.y0 - b.v.y0) < sp * 0.35).length >= below.length * 0.75
+      );
+    if (ink && !detached && found.length && found.length >= beats.length * 0.8) {
+      const flags = found.map((a) => RhythmSymbols.flag(ink, a.v, a.dir, sp));
+      const localInk = ink.filter(
+        (t) => t.x > tab.x0 && t.x < tab.x1 && t.y > tab.bottom - sp && t.y < tab.top + sp
+      );
+      const evidence = flags.some(Boolean) || localInk.some((t) => /^(dot|rest|common|ts)/.test(t.label));
+      if (evidence) {
+        for (const [i, a] of found.entries()) {
+          const f = flags[i];
+          if (a.read) setReading(a.b, a.read, 'tab');
+          else {
+            a.b.dur = f ? +f.label.slice(4) : 4;
+            a.b.bare = !f;
+            a.b.measured = true;
+            a.b.ev = f ? 'flag' : 'stem';
+          }
+        }
+        RhythmSymbols.finish(tab, measures, localInk);
+        for (const m of measures) {
+          m.rhythmSource = 'direct-ink';
+          if (m.beats.some((b) => !b.measured || b.guessDur))
+            m.rhythmWarning = '기둥 또는 빔의 길이를 확인하세요.';
+        }
+        return true;
+      }
     }
     const beamed = found.filter((a) => a.read);
     // Require a shared beam and a consistent system of stems anchored to numerals.
@@ -284,7 +319,8 @@ const RhythmEngine = (() => {
               h.y < v.y1 + sp * 0.85
           )
           .sort(
-            (a, b) => Math.abs(h.y - (a.cx > h.cx ? a.y0 : a.y1)) - Math.abs(h.y - (b.cx > h.cx ? b.y0 : b.y1))
+            (a, b) =>
+              Math.abs(h.y - (a.cx > h.cx ? a.y0 : a.y1)) - Math.abs(h.y - (b.cx > h.cx ? b.y0 : b.y1))
           );
         if (!stems.length) continue;
         const v = stems[0],
@@ -349,11 +385,25 @@ const RhythmEngine = (() => {
 
   function recognize(tab, st, measures, texts, shapes, beamThick, beamYAt) {
     if (!measures.length) return false;
-    if (direct(tab, measures, geometry(tab, shapes, beamThick, beamYAt))) {
+    // Honor standard music tokens before interpreting unencoded outlines.
+    const standard = texts.some(
+      (t) =>
+        t.y > tab.bottom - 5 * tab.sp &&
+        t.y < tab.top + tab.sp &&
+        /[\uE080-\uE08B\uE1E7\uE240-\uE247\uE4E3-\uE4E8]/u.test(t.str)
+    );
+    const ink =
+      !standard &&
+      typeof RhythmSymbols !== 'undefined' &&
+      texts.symbols &&
+      texts.symbols.concat(RhythmSymbols.fromPaths(tab, shapes));
+    if (direct(tab, measures, geometry(tab, shapes, beamThick, beamYAt), ink)) {
       const ts = meter(tab, texts, measures[0].beats[0]?.x || tab.x0);
-      if (ts) measures[0].tsMark = ts;
+      if (ts && !measures[0].tsMark) measures[0].tsMark = ts;
       return true;
     }
+    if (st && ink && RhythmSymbols.aligned(st, measures, ink, geometry(st, shapes, beamThick, beamYAt, 16)))
+      return true;
     return (
       !!st &&
       texts.some((t) => t.musicFont) &&

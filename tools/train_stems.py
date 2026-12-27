@@ -12,7 +12,7 @@ from sklearn.neural_network import MLPClassifier
 from threadpoolctl import threadpool_limits
 
 
-def sample(r, test):
+def sample(r, test, patterns=None):
     # Units are sixteenths. No singleton bars: a stem alone is insufficient.
     while True:
         case = []
@@ -25,6 +25,8 @@ def sample(r, test):
         if any(v >= 4 for v in case):
             break
     # Reserve a different (logarithmic) spacing family for evaluation.
+    if patterns is not None:
+        patterns.add(tuple(case))
     power = r.uniform(.55, 1.12)
     padding = r.uniform(.02, .52)
     widths = [(1 + np.log2(v) * .64 if test else v**power + padding)
