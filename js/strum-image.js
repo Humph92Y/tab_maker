@@ -54,7 +54,7 @@ const StrumImage = (() => {
         bottom = lines[5],
         sp = (bottom - top) / 5;
       if (sp < 5 || lines.some((y, s) => Math.abs(y - top - s * sp) > sp * 0.14)) continue;
-      out.push({ top, bottom, sp, lines });
+      out.push({ top, bottom, sp, lines, rows });
       i += 5;
     }
     return out;
@@ -168,28 +168,33 @@ const StrumImage = (() => {
   function parse(ink, w, h) {
     const at = (x, y) => (x < 0 || x >= w || y < 0 || y >= h ? 0 : ink[y * w + x] / 255);
     const tabs = systems(at, w, h);
-    const measures = tabs.flatMap((t) => readSystem(at, w, h, t));
-    if (!measures.some((m) => m.some((b) => b.notes)) || !measures.some((m) => m.some((b) => b.slash)))
-      throw Error('NO_STRUM');
-    return measures;
+    if (!tabs.length) throw Error('NO_STRUM');
+    return tabs.flatMap((t) => {
+      const chords = readSystem(at,w,h,t);
+      if (chords.some(m=>m.some(b=>b.notes)) && chords.some(m=>m.some(b=>b.slash))) return chords;
+      const melody = typeof RasterTab !== 'undefined' && RasterTab.read(at,w,h,t,runs,digit);
+      if (!melody) throw Error('NO_STRUM');
+      return melody;
+    });
   }
 
   function toSong(measures, title) {
     const song = newSong();
     song.title = title;
-    song.view.strumChords = true;
+    song.view.strumChords = measures.some(m=>m.some(b=>b.slash));
     let last = [];
     song.measures = measures.map((events) => {
       const m = newMeasure(),
         warnings = new Set();
       for (const e of events) {
         const b = newBeat(e.dur);
+        if(e.paired) warnings.add('오선과 타브 위치로 추정한 단선율이에요. 빠진 음과 쉼표, 박자표를 대조하세요.');
         b.dm = true;
         if (e.slash) b.slash = true;
         else last = e.notes;
         b.notes = last.map((n) => newNote(n.s, n.f));
         if (!last.length) warnings.add('앞 코드가 보이지 않는 빗금이 있어요.');
-        if (e.uncertain) warnings.add('확신이 낮은 프렛 숫자가 있어요.');
+        if (e.uncertain) warnings.add(e.paired ? '프렛 숫자나 빔 개수가 불분명해요.' : '확신이 낮은 프렛 숫자가 있어요.');
         m.beats.push(b);
       }
       if (measureFill(m) !== measureCapacity(song.ts))
@@ -248,7 +253,7 @@ const StrumImage = (() => {
         page.cleanup();
       }
     }
-    return toSong(measures, '스캔한 스트로크 타브');
+    return toSong(measures, '스캔한 타브');
   }
   return { parse, toSong, readCanvas, importImage, readScans };
 })();

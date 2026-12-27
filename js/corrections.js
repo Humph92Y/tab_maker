@@ -37,6 +37,12 @@ const OmrLog = (() => {
     const id = 'omr-' + Date.now().toString(36);
     const entry = { id, time: new Date().toISOString(), docHash: await sha256(pdfBytes), source: info && info.source || null, pages: info && info.pages || null,
       measures: song.measures.map(m => ({ check: !!m.check, ev: events(m) })) };
+    if (info?.publisher === 'akbobada') entry.publisher = info.publisher;
+    if (Array.isArray(info?.beamSamples)) {
+      entry.beamSamples = info.beamSamples.filter(({mi,bi,profile}) => entry.measures[mi]?.ev[bi] &&
+        Array.isArray(profile) && profile.length === 32 && profile.every(x => Number.isFinite(x) && x >= 0 && x <= 1))
+        .map(({mi,bi,profile}) => ({mi,bi,profile}));
+    }
     const l = list(); l.push(entry);
     if (!save(l)) return null; // 저장 공간이 모자라면 기록하지 않음
     song.omrRef = id;
@@ -52,7 +58,22 @@ const OmrLog = (() => {
       const a = e.measures[i] ? e.measures[i].ev : [], b = song.measures[i] ? events(song.measures[i]) : [];
       if (JSON.stringify(a) !== JSON.stringify(b)) out.push({ n: i + 1, flagged: !!(e.measures[i] && e.measures[i].check), recognized: a, corrected: b });
     }
-    return { format: 'tabmaker-corrections/1', created: new Date().toISOString(), docHash: e.docHash, source: e.source, pages: e.pages, importedAt: e.time,
+    const beamCandidates = [];
+    if (song.measures.length === e.measures.length && e.beamSamples?.length) {
+      const changes = new Map(out.map(change => [change.n-1, change]));
+      for (const {mi,bi,profile} of e.beamSamples) {
+        const change = changes.get(mi);
+        if (!change) continue;
+        const {recognized:a, corrected:b} = change;
+        if (a.length !== b.length || !a.every((item,i) => item.type === b[i].type &&
+            JSON.stringify(item.notes) === JSON.stringify(b[i].notes))) continue;
+        const simple = q => q.type === 'note' && !q.dot && !q.tuplet && [4,8,16,32].includes(q.value);
+        if (simple(a[bi]) && simple(b[bi]) && a[bi].value !== b[bi].value) {
+          beamCandidates.push({mi,bi,profile,count:Math.log2(b[bi].value / 4),verified:false});
+        }
+      }
+    }
+    return { format: 'tabmaker-corrections/1', created: new Date().toISOString(), docHash: e.docHash, source: e.source, publisher:e.publisher, pages: e.pages, importedAt: e.time, beamCandidates,
       note: '사용자가 PDF 인식 결과를 고친 마디. 마디 수가 바뀌었으면(마디 추가·삭제) 뒤쪽 번호가 밀릴 수 있음. 확인 후 회귀 테스트 정답으로 옮길 것',
       measures: e.measures.length, corrections: out };
   }

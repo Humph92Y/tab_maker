@@ -259,8 +259,9 @@ function createTabPlayer(offlineContext) {
         if (n.pm) { v.filter = { type: 'lowpass', freq: 750 }; v.decay = 0.09; }
         if (n.slide === 'in') { v.startSemi = -4; for (let s = -3; s <= 0; s++) v.events.push({ t: st + (s + 4) * 0.02, semi: s }); }
         // 레가토 체인 따라가기
-        let cur = n, curSemi = 0, curT = st, curD = bd, curMi = fb.mi, curBi = fb.bi;
-        let endT = bt + bd;
+        const sustain = n.holdTicks > 0 && n.holdTicks <= 7680 ? tk(n.holdTicks) : bd;
+        let cur = n, curSemi = 0, curT = st, curD = sustain, curMi = fb.mi, curBi = fb.bi;
+        let endT = bt + sustain;
         const applyTech = (note, t, d, semi) => {
           if (note.bend) {
             const up = semi + note.bend.a * 2;

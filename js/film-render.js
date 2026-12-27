@@ -16,7 +16,7 @@ const FilmRender = (() => {
         d: beat.grace ? 0.07 : tk(ticks),
         mi,
         chord: strumLabel(song, song.measures[mi], beat),
-        notes: beat.notes.map((n) => ({ ...n }))
+        notes: beat.notes.map((n) => ({ ...n, hold: n.holdTicks > 0 && n.holdTicks <= 7680 ? tk(n.holdTicks) : 0 }))
       }))
       .sort((a, b) => a.t - b.t);
     const played = beats.filter((b) => b.notes.length);
@@ -70,6 +70,7 @@ const FilmRender = (() => {
       song,
       opts,
       beats,
+      maxHold: played.reduce((max,b)=>Math.max(max,...b.notes.map(n=>n.hold)),2.5),
       played,
       lead,
       checks,
@@ -99,9 +100,9 @@ const FilmRender = (() => {
     for (let k = i; k >= 0; k--) {
       const e = p.played[k],
         age = t - e.t;
-      if (k < i && age > Math.max(2.5, e.d)) break;
+      if (k < i && age > Math.max(p.maxHold || 2.5, e.d)) break;
       e.notes.forEach((n) => {
-        const dur = n.lr && n.until ? n.until - e.t : n.stac ? e.d * 0.45 : e.d;
+        const dur = n.lr && n.until ? n.until - e.t : n.stac ? e.d * 0.45 : n.hold || e.d;
         if (age >= dur || t >= n.until) return;
         const u = clamp(age / dur),
           rise = smooth((age - 0.03) / Math.min(0.2, dur * 0.45));

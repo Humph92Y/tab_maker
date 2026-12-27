@@ -5,7 +5,7 @@ const fs = require('node:fs'),
   vm = require('node:vm');
 const ctx = { console };
 vm.runInNewContext(
-  ['model', 'pdfimport', 'tab-digits', 'strum-image']
+  ['model', 'beam-model', 'rhythm-engine', 'pdfimport', 'tab-digits', 'raster-tab', 'strum-image']
     .map((n) => fs.readFileSync(path.join(__dirname, '../js/' + n + '.js'), 'utf8'))
     .join('\n') + ';this.P=PdfImport._test; this.I=StrumImage;',
   ctx
