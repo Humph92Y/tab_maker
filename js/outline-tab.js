@@ -107,19 +107,41 @@ const OutlineTab = (() => {
     RhythmSymbols.finish(tab, measures, ink.concat(marks));
     // Some engravers use identical stems for quarters and halves. Estimate
     // quarter spacing within this line, excluding bar-end margins and dots.
-    const gaps = [];
+    const gaps = [], eighths = [];
     for (const m of measures) {
       for (const [i, b] of m.beats.entries()) {
-        if (b.ev !== 'strip-stem' || b.dot) continue;
         const next = m.beats[i + 1];
         b.gap = ((next?.x ?? m.x1) - b.x) / sp;
-        if (next) gaps.push(b.gap);
+        if (b.dot && b.notes.length > 1) {
+          const dots = ink.filter((t) => t.label === 'dot' && t.x > b.x &&
+            t.x < Math.min(b.x + sp * 2.7, next?.x ?? m.x1));
+          b.partialDot = dots.length > 0 && dots.length < b.notes.length;
+        }
+        if (b.ev === 'no-stem' && next) {
+          // At the attack of a sustained bass, the other voice may start
+          // with a rest. A displaced symbol is a cue, not a new attack.
+          b.layered = zone.some((v) => v.curve && v.kind === 'F' &&
+            v.h > sp * 1.1 && v.h < sp * 2.5 && v.w > sp * 0.4 && v.w < sp &&
+            Math.abs(v.cx - b.x) < sp * 0.52 &&
+            b.notes.every((n) => Math.abs(v.cy - (tab.top - n.s * sp)) > sp));
+        }
+        if (!next || b.dot) continue;
+        if (b.ev === 'strip-stem' || b.layered) gaps.push(b.gap);
+        if (b.dur === 8) eighths.push(b.gap);
       }
     }
     gaps.sort((a, b) => a - b);
-    const unit = gaps.length >= 3 && gaps[Math.floor((gaps.length - 1) * 0.25)];
+    eighths.sort((a, b) => a - b);
+    const eighth = eighths.length >= 3 && eighths[Math.floor(eighths.length / 2)];
+    // In polyphony a stem from another voice can occupy an eighth slot.
+    // Exclude a separate short cluster only with enough beamed references.
+    const longer = gaps.filter((d) => d > eighth * 1.18);
+    const samples = eighth && longer.length >= 2 ? longer : gaps;
+    const consistent = samples.length === 2 && samples[1] < 1.1 * samples[0];
+    const unit = (samples.length >= 3 || consistent) && samples[Math.floor((samples.length - 1) * 0.25)];
     for (const m of measures) {
       m.unit = unit;
+      m.eighth = eighth;
       m.rhythmSource = 'outline-strip';
       if (m.beats.some((b) => b.ev === 'no-stem' || b.beamReading?.uncertain))
         m.rhythmWarning = '기둥 또는 빔이 불분명해요. 길이를 확인하세요.';
@@ -128,19 +150,29 @@ const OutlineTab = (() => {
   }
 
   function resolve(m, cap, tk) {
-    if (!m.unit || m.rests.length || m.beats.length < 2) return;
-    const missing = cap - m.beats.reduce((sum, b) => sum + tk(b), 0);
-    if (missing <= 0) return;
-    const long = m.beats.filter((b) => b.gap > m.unit * 1.36 && b.gap < m.unit * 2.18 &&
-      b.dur === 4 && b.ev === 'strip-stem' && !b.dot);
-    // Do not split the remaining time evenly, or lengthen a pickup on the
-    // basis of meter alone. Keep an explicit review flag for all estimates.
-    if (long.reduce((sum, b) => sum + tk(b), 0) !== missing) return;
-    for (const b of long) {
-      b.dur = 2;
-      b.guessDur = true;
+    if (m.rests.length || m.beats.length < 2) return;
+    const total = m.beats.reduce((sum, b) => sum + tk(b), 0);
+    if (total === cap) return;
+    const edits = [];
+    for (const b of m.beats) {
+      const ratio = m.unit ? b.gap / m.unit : 0;
+      // Distinguish a dot on a held voice from a dot on the entire column.
+      const half = b.ev === 'strip-stem' && ratio > 1.36 && ratio < 2.2;
+      const sameEighth = m.eighth && Math.abs(b.gap / m.eighth - 1) < 0.16;
+      if (b.layered && (sameEighth || Math.abs(ratio - 1) < 0.12)) {
+        edits.push({ b, dur: sameEighth ? 8 : 4, dot: false });
+      } else if (half && (!b.dot || ratio > 1.52)) {
+        edits.push({ b, dur: 2, dot: b.dot && !b.partialDot });
+      } else if (b.partialDot && b.dur === 8 && sameEighth) {
+        edits.push({ b, dur: 8, dot: false });
+      }
     }
-    m.rhythmWarning = '같은 줄의 음표 간격과 박자 합으로 2분음표를 추정했어요. 길이를 확인하세요.';
+    // Require independent spacing evidence AND an exact meter fit. Never
+    // distribute a shortfall over all beats, particularly in a pickup.
+    const delta = edits.reduce((sum, { b, dur, dot }) => sum + tk({ ...b, dur, dot }) - tk(b), 0);
+    if (!edits.length || total + delta !== cap) return;
+    for (const { b, dur, dot } of edits) Object.assign(b, { dur, dot, guessDur: true });
+    m.rhythmWarning = '음표 간격과 박자 합으로 길이를 추정했어요. 겹친 성부와 긴 음을 확인하세요.';
   }
   return { detect, read, resolve, digit };
 })();

@@ -60,3 +60,29 @@ test('a strip needs anchored stems, even if a separate vocal staff has notes', (
   assert.equal(O.read(tab, [m], { zone: [], marks: [] }, { vertical }), false);
   assert.equal(m.beats[0].dur, undefined);
 });
+
+test('inline quarters with both stem directions do not merge with the staff below', () => {
+  const tab = { x0: 0, x1: 300, top: 50, bottom: 0, sp: 10 };
+  const beats = [1, 4, 2, 3].map((s, i) => ({ x: 45 + i * 30, notes: [{ s }] }));
+  const shapes = beats.map(({ x, notes: [{ s }] }) => {
+    const y0 = (s < 3 ? 5 : 46) - (s - 1) * 10;
+    return { kind: 'S', x0: x, x1: x, cx: x, y0, y1: y0 + 29, w: 0, h: 29, n: 2 };
+  });
+  const texts = Object.assign([], { symbols: [] });
+  const m = { beats, rests: [], x0: 0, x1: 175 };
+  const end = { beats: [{ x: 230, notes: [{ s: 3 }] }], rests: [], x0: 175, x1: 300 };
+  assert.ok(R.recognize(tab, null, [m, end], texts, shapes, () => 0, () => 0));
+  assert.deepEqual(beats.map((b) => b.dur), [4, 4, 4, 4]);
+  assert.equal(end.beats[0].dur, 1);
+  assert.ok(end.rhythmWarning);
+});
+
+test('a dot limited to one voice may be discounted only with independent timing evidence', () => {
+  for (const [eighth, cap, corrected] of [[2.1, 960, true], [0, 960, false], [2.1, 1440, false]]) {
+    const b = { dur: 8, dot: true, partialDot: true, gap: 2.2, ev: 'strip-beam' };
+    const m = { eighth, beats: [b, { dur: 8 }, { dur: 4 }], rests: [] };
+    O.resolve(m, cap, (v) => 1920 / v.dur * (v.dot ? 1.5 : 1));
+    assert.equal(!b.dot, corrected);
+    assert.equal(!!m.rhythmWarning, corrected);
+  }
+});

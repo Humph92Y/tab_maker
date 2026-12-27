@@ -132,17 +132,31 @@ const RhythmEngine = (() => {
       const localInk = ink.filter(
         (t) => t.x > tab.x0 && t.x < tab.x1 && t.y > tab.bottom - sp && t.y < tab.top + sp
       );
-      const evidence = found.some((a) => a.half) || flags.some(Boolean) || localInk.some((t) => /^(dot|rest|common|ts)/.test(t.label));
+      // A whole line of unflagged quarters may have no other music glyphs.
+      // Require a tight anchor on every fret, with both stem directions, to
+      // distinguish this from an independent row of stems below the TAB.
+      const isolated = new Set(measures.filter((m) => m.beats.length === 1).map((m) => m.beats[0]));
+      const anchored = new Set(found.map((a) => a.b));
+      const mixed = !flags.some(Boolean) && found.length >= 3 &&
+        beats.every((b) => anchored.has(b) || isolated.has(b)) &&
+        found.some((a) => a.dir === 1) && found.some((a) => a.dir === -1) &&
+        found.every((a) => !a.read && a.score < 1.12 && a.v.h > sp * 1.5);
+      const evidence = mixed || found.some((a) => a.half) || flags.some(Boolean) ||
+        localInk.some((t) => /^(dot|rest|common|ts)/.test(t.label));
       if (evidence) {
         for (const [i, a] of found.entries()) {
           const f = flags[i];
           if (a.read) setReading(a.b, a.read, 'tab');
           else {
             a.b.dur = f ? +f.label.slice(4) : a.half ? 2 : 4;
-            a.b.bare = !f && !a.half;
+            // Keep short endings intact on lines of identical quarter stems.
+            a.b.bare = !f && !a.half && !mixed;
             a.b.measured = true;
             a.b.ev = f ? 'flag' : a.half ? 'open-stem' : 'stem';
           }
+        }
+        if (mixed) for (const b of isolated) {
+          if (!anchored.has(b)) Object.assign(b, { dur: 1, measured: true, guessDur: true, ev: 'no-stem' });
         }
         RhythmSymbols.finish(tab, measures, localInk);
         for (const m of measures) {
