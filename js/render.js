@@ -257,10 +257,14 @@ function rhythm(info, ts) {
     } else gr.forEach(x => o += single(x));
     gr.forEach(x => { if (x.b.dot) { const dy = x.rest && !x.inBeam ? T + 14 : B - 6; o += `<circle cx="${x.cx + 5}" cy="${dy}" r="1.7" class="dot"/>`; if (x.b.dot === 2) o += `<circle cx="${x.cx + 10}" cy="${dy}" r="1.7" class="dot"/>`; } });
   });
-  // 셋잇단
-  let run = [];
-  const flushTrip = () => { for (let i = 0; i < run.length; i += 3) { const ch = run.slice(i, i + 3); const mx = (ch[0].cx + ch[ch.length - 1].cx) / 2; o += `<text x="${mx}" y="${B + 13}" class="trip">3</text>`; if (ch.length > 1) o += `<path d="M${ch[0].cx},${B + 6} v3 H${mx - 5} M${mx + 5},${B + 9} H${ch[ch.length - 1].cx} v-3" class="tbr"/>`; } run = []; };
-  info.forEach(it => { if (it.b.trip) run.push(it); else flushTrip(); });
+  // 셋잇단 · 다섯잇단
+  let run = [], group = 3;
+  const flushTrip = () => { for (let i = 0; i < run.length; i += group) { const ch = run.slice(i, i + group); const mx = (ch[0].cx + ch[ch.length - 1].cx) / 2; o += `<text x="${mx}" y="${B + 13}" class="trip">${group}</text>`; if (ch.length > 1) o += `<path d="M${ch[0].cx},${B + 6} v3 H${mx - 5} M${mx + 5},${B + 9} H${ch[ch.length - 1].cx} v-3" class="tbr"/>`; } run = []; };
+  info.forEach(it => {
+    const size = it.b.quint ? 5 : it.b.trip ? 3 : 0;
+    if (size !== group) flushTrip();
+    if (size) { group = size; run.push(it); }
+  });
   flushTrip();
   return o;
 

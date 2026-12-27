@@ -48,7 +48,7 @@ function songEvents(song) {
       const type = b.grace ? 'grace' : b.slash ? 'slash' : !b.notes.length ? 'rest' : b.notes.every(n => n.tie) ? 'tie' : 'note';
       const tech = new Set();
       b.notes.forEach(n => TECH_KEYS.forEach(k => { if (n[k]) tech.add(k); }));
-      evs.push({ on: t, dur: d, type, value: b.dur, dot: b.dot === 2 ? 2 : b.dot ? 1 : 0, tuplet: b.trip ? 3 : 0,
+      evs.push({ on: t, dur: d, type, value: b.dur, dot: b.dot === 2 ? 2 : b.dot ? 1 : 0, tuplet: b.quint ? 5 : b.trip ? 3 : 0,
         notes: b.notes.map(n => n.s + ':' + n.f).sort(), tech: [...tech].sort() });
       t += d;
     });

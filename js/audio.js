@@ -2,7 +2,21 @@
 // 기타 줄 소리는 Karplus-Strong(줄 진동을 흉내내는 고전 합성법)으로 직접 만들어서
 // 인터넷 연결 없이, 저작권 걱정 없이 재생됨. 슬라이드/벤딩은 실제로 음높이가 이동함.
 
-const Player = (() => {
+// 실시간 재생과 영상은 같은 악보 시계를 사용한다. 빈 마디와 못갖춘마디도 포함한다.
+function playbackPlan(song, opts) {
+  const tk = ticks => ticks / 480 * 60 / (song.bpm * opts.speed);
+  const flat = flatBeats(song).filter(fb => fb.mi >= opts.from && fb.mi <= opts.to);
+  let base = 0, endTick = 0;
+  const bars = [];
+  for (let mi = 0; mi <= opts.to && mi < song.measures.length; mi++) {
+    const ticks = Math.max(measureFill(song.measures[mi]), measureCapacity(measureTs(song, mi)));
+    if (mi < opts.from) base += ticks;
+    else { bars.push({ mi, t: tk(endTick) }); endTick += ticks; }
+  }
+  return { flat, base, tk, bars, total: tk(endTick) };
+}
+
+function createTabPlayer(offlineContext) {
   let ctx = null, input, master, reverbSend, reverbRet, delaySend, delayNode, delayFb, delayRet;
   let tones = {}, curTone = 'clean', curFx = null;
   const bufCache = {};
@@ -46,7 +60,7 @@ const Player = (() => {
 
   function init() {
     if (ctx) return;
-    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    ctx = offlineContext || new (window.AudioContext || window.webkitAudioContext)();
     master = ctx.createGain(); master.gain.value = volume;
     const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 4;
     // 마지막 안전장치: 화음이 많이 겹쳐도 소리가 찢어지지(클리핑) 않도록
@@ -211,13 +225,8 @@ const Player = (() => {
   // 곡 → 재생 일정 만들기
   function schedulePass(song, opts, t0) {
     const tuning = TUNINGS[song.tuning].midi;
-    const spq = 60 / (song.bpm * opts.speed); // 4분음표 1개 = 몇 초
-    const tk = (ticks) => ticks / 480 * spq;
-    const flat = flatBeats(song).filter(fb => fb.mi >= opts.from && fb.mi <= opts.to);
+    const { flat, tk, base, total } = playbackPlan(song, opts);
     if (!flat.length) return 0;
-    const base = flat[0].onset;
-    let endTick = 0;
-    for (let mi = opts.from; mi <= opts.to && mi < song.measures.length; mi++) endTick += Math.max(measureFill(song.measures[mi]), measureCapacity(measureTs(song, mi)));
     const beats = flat.map(fb => ({ id: fb.beat.id, mi: fb.mi, t: t0 + tk(fb.onset - base), d: tk(fb.ticks) }));
     // 메트로놈
     if (opts.metronome) {
@@ -293,7 +302,6 @@ const Player = (() => {
         enqueue(v);
       });
     });
-    const total = tk(endTick);
     passes.push({ start: t0, end: t0 + total, beats });
     pump();
     return total;
@@ -348,8 +356,17 @@ const Player = (() => {
     voice({ t0: t, t1: t + 0.9, midi, events: [], vel: 0.5, startSemi: 0 });
   }
 
+  // 영상 전용 인스턴스. 편집기 재생 중인 노드와 타이머는 건드리지 않는다.
+  if (offlineContext) return async (song, opts, lead, level) => {
+    volume = level;
+    init();
+    setTone(song.tone); setFx(song.fx, song.bpm * opts.speed);
+    schedulePass(song, opts, lead);
+    return ctx.startRendering();
+  };
   return { play, stop, currentBeat, preview, setFx: (fx, bpm) => { if (ctx) setFx(fx, bpm); }, setTone: t => { if (ctx) setTone(t); }, isPlaying: () => playing,
     // 음량 0~1.5 (1 = 기본보다 조금 큼)
     setVolume: v => { volume = Math.max(0, Math.min(1.5, v)); if (ctx) master.gain.setTargetAtTime(volume, ctx.currentTime, 0.02); }, getVolume: () => volume,
     _presets: TONE_PRESETS };
-})();
+}
+const Player = createTabPlayer();

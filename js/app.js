@@ -228,7 +228,12 @@ function changeDur(dir) {
 }
 function toggleBeat(prop) {
   const b = curBeat(); if (!b) return status('먼저 음(칸)을 선택하세요', true);
-  mutate(() => { b[prop] = prop === 'dot' && b.dot === 2 ? true : !b[prop]; if (prop === 'dot' || prop === 'trip') b.dm = true; });
+  mutate(() => {
+    b[prop] = prop === 'dot' && b.dot === 2 ? true : !b[prop];
+    if (prop === 'trip') delete b.quint;
+    if (prop === 'quint') b.trip = false;
+    if (['dot','trip','quint'].includes(prop)) b.dm = true;
+  });
 }
 function setPick(p) {
   const b = curBeat(); if (!b) return;
@@ -507,6 +512,7 @@ scoreEl.addEventListener('click', e => {
 
 // ---------- 키보드 ----------
 document.addEventListener('keydown', e => {
+  if ($('film')?.open || (e.target.closest?.('#openFilm') && ['Enter', ' '].includes(e.key))) return;
   const t = e.target;
   if (t.matches && t.matches('input, select, textarea')) { if (e.key === 'Escape') t.blur(); return; }
   const k = e.key, ctrl = e.ctrlKey || e.metaKey;
@@ -650,7 +656,7 @@ function buildPopup(type) {
     h += patHtml();
     h += `<div class="ph">음표 길이 (이 칸)</div><div class="prow">`;
     DUR_LIST.forEach(d => h += btn(durIcon(d) + ' ' + DUR_LABEL[d], 'dur:' + d, b.dur === d));
-    h += `</div><div class="prow">${btn('점음표 (.)', 'btog:dot', b.dot === true)}${btn('겹점 (..)', 'ddot', b.dot === 2, '점 2개: 원래 길이의 1.75배')}${btn('셋잇단 (T)', 'btog:trip', b.trip)}${btn('꾸밈음 (Q)', 'btog:grace', b.grace, '작은 숫자로, 박자를 차지하지 않고 바로 앞에서 짧게 치는 음')}${btn('이 칸을 쉼표로', 'rest', isRest(b))}</div>`;
+    h += `</div><div class="prow">${btn('점음표 (.)', 'btog:dot', b.dot === true)}${btn('겹점 (..)', 'ddot', b.dot === 2, '점 2개: 원래 길이의 1.75배')}${btn('셋잇단 (T)', 'btog:trip', b.trip)}${btn('다섯잇단', 'btog:quint', b.quint, '같은 길이 5개를 4개 길이로 연주')}${btn('꾸밈음 (Q)', 'btog:grace', b.grace, '작은 숫자로, 박자를 차지하지 않고 바로 앞에서 짧게 치는 음')}${btn('이 칸을 쉼표로', 'rest', isRest(b))}</div>`;
     h += `<div class="prow"><label>피킹</label>${btn('⊓ 다운 (D)', 'pick:d', b.pick === 'd')}${btn('V 업 (U)', 'pick:u', b.pick === 'u')}${btn('직접 입력 지우기', 'pick:none', !b.pick)}${b.pa ? `<span class="muted"> 추천: ${b.pa === 'd' ? '⊓' : 'V'}</span>` : ''}</div>`;
     h += candHtml();
     h += `<div class="prow">${btn('앞에 쉼표 칸 넣기 (I)', 'insbeat')}${btn('이 칸 삭제', 'delbeat')}${b.dm ? btn('🔓 길이 자동으로 맡기기', 'undm', false, '직접 정한 길이를 풀어서 자동 추천이 바꿀 수 있게') : ''}</div>`;
@@ -665,6 +671,7 @@ function buildPopup(type) {
     h += `<div class="prow">${btn('앞에 마디 추가', 'maddb')}${btn('뒤에 마디 추가', 'madda')}${btn('마디 복사해서 뒤에 붙이기', 'mcopy')}${btn('🗑 마디 삭제', 'mdel')}</div><div class="prow">${btn('↵ 이 마디부터 새 줄', 'mbrk', m.brk)}</div>`;
   }
   p.innerHTML = `<button class="pclose" data-act="close">✕</button>` + h;
+  if (type === 'measure' || type === 'rhythm') attachOriginal(p, song.measures[sel.mi]);
 }
 function durIcon(d) { return { 1: '𝅝', 2: '𝅗𝅥', 4: '♩', 8: '♪', 16: '𝅘𝅥𝅯', 32: '𝅘𝅥𝅰' }[d]; }
 
@@ -962,6 +969,36 @@ $('pad').addEventListener('click', e => {
 (function () { let on = null; try { on = localStorage.getItem('gtab-pad'); } catch (e) { } setPad(on === null ? matchMedia('(pointer: coarse)').matches : on === '1'); })();
 
 // ---------- PDF 자동 인식 ----------
+let originalPdf = null;
+function attachOriginal(p, measure) {
+  const region = originalPdf?.regions.get(measure.id);
+  if (!region) return;
+  const details = document.createElement('details'), summary = document.createElement('summary');
+  const doc = originalPdf.doc;
+  summary.textContent = '원본 PDF와 비교 · ' + region.page + '쪽';
+  details.className = 'pdf-reference';
+  details.append(summary);
+  let started = false;
+  details.ontoggle = async () => {
+    if (!details.open || started) return;
+    started = true;
+    try {
+      const page = await doc.getPage(region.page);
+      if (!details.isConnected) return;
+      const scale = Math.min(4, 1700 / (region.right - region.left + 16));
+      const viewport = page.getViewport({ scale });
+      const [x1,y1,x2,y2] = viewport.convertToViewportRectangle([region.left-8, region.bottom-28, region.right+8, region.top+36]);
+      const crop = document.createElement('canvas');
+      crop.width = Math.ceil(Math.abs(x2-x1)); crop.height = Math.ceil(Math.abs(y2-y1));
+      crop.setAttribute('aria-label', '원본 마디');
+      await page.render({ canvasContext: crop.getContext('2d'), viewport,
+        transform: [1,0,0,1,-Math.min(x1,x2),-Math.min(y1,y2)] }).promise;
+      details.append(crop);
+    } catch { details.append('원본을 표시하지 못했어요. PDF를 다시 열어 주세요.'); }
+  };
+  p.querySelector('.pclose').after(details);
+  details.open = !!measure.check;
+}
 $('bImportPdf').onclick = () => $('pdfInput').click();
 $('pdfInput').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
@@ -972,14 +1009,16 @@ $('pdfInput').onchange = async e => {
     if (window.pdfjsLib.GlobalWorkerOptions) window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
     const buf = new Uint8Array(await f.arrayBuffer());
     const copy = OmrLog.isOn() ? buf.slice() : null; // pdf.js 가 원본 버퍼를 넘겨받아 비우므로 수정 기록용 사본
-    const r = await PdfImport.importPdf(window.pdfjsLib, buf, (p, n) => { bt.textContent = `악보 인식 중... (${p} / ${n} 페이지)`; });
+    const r = await PdfImport.importPdf(window.pdfjsLib, buf, (p, n) => { bt.textContent = `악보 인식 중... (${p} / ${n} 페이지)`; }, { preview:true });
+    originalPdf?.doc.destroy().catch(() => {});
+    originalPdf = r.original;
     snapshot();
     song = fixSong(r.song); sel = { mi: 0, bi: 0, s: 0 };
     if (copy) { await OmrLog.recordImport(song, copy, { source: r.source, pages: r.pages }); syncOmrLog(); }
     changed(true);
     const chk = song.measures.filter(m => m.check).length;
-    status(`"${song.title}" 악보를 불러왔어요: ${song.measures.length}마디. ${chk ? `⚠ 표시된 ${chk}마디는 원본과 한 번 비교해 주세요.` : '모든 마디의 박자가 맞아요.'}`);
-    alert(`✅ PDF 인식 완료\n\n제목: ${song.title}\n마디: ${song.measures.length}개\n빠르기: ${tempoText(song)}${song.tempoMark ? ` (4분음표 기준 ${song.bpm} BPM)` : ' BPM'}\n박자: ${song.ts[0]}/${song.ts[1]} · 튜닝: ${TUNINGS[song.tuning].name}\n\n${chk ? `⚠ 주황색 마디 번호(${chk}개)는 박자 합이 안 맞거나 일부 길이를 추측한 곳이에요.\n원본에서 읽은 길이는 그대로 두었으니, 원본과 비교해서 필요하면 고쳐 주세요.` : '모든 마디의 박자가 맞아요.'}\n\n(되돌리려면 Ctrl+Z)`);
+    status(`"${song.title}" 악보를 불러왔어요: ${song.measures.length}마디. ${chk ? `⚠ 표시된 ${chk}마디는 원본과 한 번 비교해 주세요.` : '박자 합 경고가 없어요. 음 길이와 주법은 원본과 비교해 주세요.'}`);
+    alert(`✅ PDF 인식 완료\n\n제목: ${song.title}\n마디: ${song.measures.length}개\n빠르기: ${tempoText(song)}${song.tempoMark ? ` (4분음표 기준 ${song.bpm} BPM)` : ' BPM'}\n박자: ${song.ts[0]}/${song.ts[1]} · 튜닝: ${TUNINGS[song.tuning].name}\n\n${chk ? `⚠ 주황색 마디 번호(${chk}개)는 박자 합이 안 맞거나 일부 길이를 추측한 곳이에요.\n원본에서 읽은 길이는 그대로 두었으니, 원본과 비교해서 필요하면 고쳐 주세요.` : '박자 합 경고가 없어요. 음 길이와 주법은 원본과 비교해 주세요.'}\n\n(되돌리려면 Ctrl+Z)`);
   } catch (err) {
     console.error(err);
     const msg = err && err.message === 'SCANNED' ? '이 PDF는 악보가 사진(그림)으로 들어 있어요. (스캔·사진 PDF)\n지금은 글자·선으로 된 PDF만 정확히 읽을 수 있어요.\nGuitar Pro, MuseScore 등에서 "PDF로 내보내기"한 파일을 써 주세요.' : err && err.message === 'NO_TAB' ? '이 PDF에서 타브(6줄) 악보를 찾지 못했어요.\n스캔하거나 사진으로 찍은 PDF는 아직 인식할 수 없어요.\n(Guitar Pro, MuseScore 등에서 내보낸 PDF는 인식돼요)' : '이 PDF를 읽지 못했어요. (' + (err && err.message) + ')';

@@ -21,7 +21,8 @@ const OmrLog = (() => {
     return m.beats.map(b => {
       const d = beatTicks(b);
       const e = { on: t, dur: d, type: b.grace ? 'grace' : b.slash ? 'slash' : !b.notes.length ? 'rest' : b.notes.every(n => n.tie) ? 'tie' : 'note', value: b.dur, dot: b.dot === 2 ? 2 : b.dot ? 1 : 0 };
-      if (b.trip) e.tuplet = 3;
+      if (b.quint) e.tuplet = 5;
+      else if (b.trip) e.tuplet = 3;
       if (b.notes.length) e.notes = b.notes.map(n => n.s + ':' + n.f).sort();
       t += d; return e;
     });

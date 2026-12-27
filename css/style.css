@@ -1,4 +1,7 @@
 * { box-sizing: border-box; }
+.pdf-reference { margin: 0 32px 8px 0; color: #164e93; }
+.pdf-reference summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
+.pdf-reference canvas { display: block; margin: auto; max-width: 100%; max-height: 220px; }
 body { margin: 0; font-family: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif; background: #eef0f4; color: #1a1a1a; font-size: 13px; }
 #toolbar { position: sticky; top: 0; z-index: 20; background: #fff; border-bottom: 1px solid #d5d9e0; padding: 6px 10px; box-shadow: 0 2px 6px rgba(0,0,0,.05); }
 
