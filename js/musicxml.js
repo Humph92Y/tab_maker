@@ -51,7 +51,7 @@ const MusicXML = (function () {
           if (!b.grace) c += `<duration>${dur}</duration>`;
           return c;
         };
-        const after = () => `<voice>1</voice><type>${TYPE[b.dur]}</type>${b.dot ? (b.dot === 2 ? '<dot/><dot/>' : '<dot/>') : ''}${b.trip ? '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>' : ''}`;
+        const after = () => `<voice>1</voice><type>${TYPE[b.dur]}</type>${b.dot ? (b.dot === 2 ? '<dot/><dot/>' : '<dot/>') : ''}${b.quint ? '<time-modification><actual-notes>5</actual-notes><normal-notes>4</normal-notes></time-modification>' : b.trip ? '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>' : ''}`;
         if (isRest(b)) { o += `<note><rest/>${common()}${after()}</note>\n`; return; }
         const ns = b.notes.slice().sort((a, c) => c.s - a.s); // 낮은 줄부터
         ns.forEach((n, k) => {
@@ -158,7 +158,9 @@ const MusicXML = (function () {
             const type = txt(el, 'type'); const dots = kids(el, 'dot').length; const tmod = kid(el, 'time-modification');
             const dur = +txt(el, 'duration') || 0; const ticks = Math.round(dur * 480 / divisions);
             if (isGrace) { beat.grace = true; beat.dur = TYPE_R[type] || 8; }
-            else if (!setBeatTicks(beat, ticks)) {
+            else if (tmod && txt(tmod, 'actual-notes') === '5' && txt(tmod, 'normal-notes') === '4' && TYPE_R[type]) {
+              beat.dur = TYPE_R[type]; beat.dot = dots >= 2 ? 2 : dots > 0; beat.quint = true;
+            } else if (!setBeatTicks(beat, ticks)) {
               beat.dur = TYPE_R[type] || 8; beat.dot = dots >= 2 ? 2 : dots > 0; beat.trip = !!tmod && txt(tmod, 'actual-notes') === '3';
             }
             beat.dm = true;

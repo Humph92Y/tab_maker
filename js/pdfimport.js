@@ -94,7 +94,10 @@ const PdfImport = (() => {
       else if (fn === O.transform) ctm = mul(ctm, a);
       else if (fn === O.setLineWidth) lw = a[0];
       else if (fn === O.constructPath) {
-        const [pops, coords] = a; let ci = 0; const subs = []; let cur = [];
+        // PDF.js는 한 도형을 여러 constructPath 묶음으로 나눌 수 있다.
+        // paint 전에는 앞 묶음의 꼭짓점/내부 윤곽을 버리지 않는다.
+        const [pops, coords] = a; let ci = 0; const subs = pend || [];
+        let cur = subs.length && pops[0] !== O.moveTo && pops[0] !== O.rectangle ? subs.pop() : [];
         for (const op of pops) {
           if (op === O.moveTo) { if (cur.length) subs.push(cur); cur = [tp(coords[ci], coords[ci + 1])]; cur.seq = cur.slice(); ci += 2; }
           else if (op === O.lineTo) { const q = tp(coords[ci], coords[ci + 1]); cur.push(q); (cur.seq = cur.seq || cur.slice(0, -1)).push(q); ci += 2; }
@@ -236,6 +239,13 @@ const PdfImport = (() => {
       if (!m.beats.some(b => b.slash) && (!ctx || ctx.rhythmSource !== 'std')) { xs.forEach(s => m.beats.push({ x: s.cx, notes: [], slash: true })); m.beats.sort((p, q) => p.x - q.x); }
     });
     readTechniques(measures, tab, stdStaff, texts, shapes);
+    for (const m of measures) for (const end of m.bendEnds || []) {
+      const prev = m.beats.filter(b => b.x < end.x).at(-1);
+      if (prev && prev.notes.length === 1 && prev.notes[0].bend && end.dur &&
+          !m.beats.some(b => Math.abs(b.x - end.x) < sp * 0.6)) {
+        m.beats.push(end); m.beats.sort((a, b) => a.x - b.x);
+      }
+    }
     // 겹세로줄·도돌이표 사이의 좁은 빈칸(음·쉼표 없음)은 마디가 아님. 그 안의 박자표는 다음 마디로 넘김
     const out = [];
     measures.forEach((m, k) => {
@@ -442,7 +452,7 @@ const PdfImport = (() => {
       }
     });
     // 붙임줄/이음줄 후보: 가늘고 납작한 곡선
-    const arcs = shapes.filter(s => s.kind === 'F' && s.curve && s.w > sp * 0.8 && s.h < sp * 2.2 && (s.w > s.h * 1.8 || (s.eh < sp * 0.35 && s.w > s.h * 1.2)) && s.cy < st.top + sp * 3 && s.cy > st.bottom - sp * 3);
+    const arcs = shapes.filter(s => s.kind === 'F' && s.curve && s.w > sp * 0.8 && s.h < sp * 2.2 && (s.w > s.h * 1.8 || (s.eh < sp * 0.35 && s.w > s.h * 1.2) || (PROF.name === 'guitarpro' && s.n === 3 && s.w > s.h * 1.25 && s.h < sp)) && inZone(s));
     // 한 음(기둥·빔·꼬리·머리·점)의 길이 읽기. stem 을 주면 그 기둥을 씀
     function noteAt(x, stem) {
       let best = stem || null, bd = 1e9;
@@ -454,12 +464,18 @@ const PdfImport = (() => {
         const att = stems.filter(v => hs.some(h => (Math.abs(v.cx - h.x1) < sp * 0.3 && Math.abs(v.y0 - h.y) < sp * 0.7) || (Math.abs(v.cx - h.x0) < sp * 0.3 && Math.abs(v.y1 - h.y) < sp * 0.7)));
         (att.length ? att : stems).forEach(v => { const d = Math.abs(v.cx - x); if (d < Math.max(5.5, sp * 1.4) && d < bd) { bd = d; best = v; } });
       }
-      let flags = 0;
+      let flags = 0, tremolo = 0;
       if (best) {
         const lv = [];
         beams.forEach(b => {
           if (best.cx < b.x0 - 0.8 || best.cx > b.x1 + 0.8) return;
           if (b.y1 < best.y0 - sp * 0.8 || b.y0 > best.y1 + sp * 0.8) return;
+          // 트레몰로는 기둥의 중간을 가로지르지만, 빔은 기둥 끝에서 시작한다.
+          if (PROF.name === 'guitarpro' && b.w < sp * 1.6 && Math.abs(b.cx - best.cx) < sp * 0.13 &&
+              b.y0 > best.y0 + sp * 0.15 && b.y1 < best.y1 - sp * 0.15 &&
+              Math.abs(b.h - beamThick(b)) > sp * 0.12) {
+            tremolo++; return;
+          }
           lv.push(b);
         });
         // 같은 높이 중복 제거
@@ -484,6 +500,7 @@ const PdfImport = (() => {
         if (hollow) headDur = 2;
       }
       const r = { stem: best, measured: !!best || !!head };
+      if (tremolo) r.tremolo = tremolo;
       if (flags > 0) r.dur = Math.min(32, 4 * Math.pow(2, flags));
       else if (best) r.dur = headDur === 2 ? 2 : 4;
       // 기둥 없는 빈 머리 = 온음표 (글자 기호는 모양 번호를 그대로)
@@ -501,6 +518,11 @@ const PdfImport = (() => {
       const block = shapes.filter(s => s.kind === 'F' && s.x0 > x + sp * 0.7 && s.x0 < x + sp * 3 && s.w > sp * 0.7 && s.h > sp * 0.3 && s.h > s.w * 0.6 && s.y1 > yLo - sp && s.y0 < yHi + sp && !beams.includes(s)).reduce((a, s) => Math.min(a, s.x0), Infinity);
       const nd = dotsAfter(x + sp * 0.9, Math.min(x + sp * 3, nextHead - sp * 0.1, block), yLo, yHi, d => others.some(h => Math.abs(h.x - d.x) < sp * 0.5));
       r.dot = nd.n === 2 ? 2 : nd.n === 1;
+      // 밀집 화음 사이의 점은 다음 화음의 다른 높이 머리와 가로로 겹칠 수 있다.
+      if (PROF.name === 'guitarpro' && !r.dot && best && mine.length === 1 &&
+          dotPts.some(d => d.x > best.cx + sp * 0.32 && d.x < best.cx + sp * 0.72 &&
+            Math.abs(d.y - mine[0].y) < sp * 0.15 && d.x > mine[0].x1 &&
+            !heads.some(h => Math.abs(h.x - d.x) < sp && Math.abs(h.y - d.y) < sp * 0.35))) r.dotCandidate = true;
       // 화음 오른쪽에 머리마다 점이 하나씩 세로로 늘어서 있으면 점음표 (꾸밈음 등이 점 위에 겹쳐 그려져 위 검사가 막힌 경우)
       if (!nd.n && mine.length >= 2) {
         const hx = Math.max(...mine.map(h => h.x1));
@@ -538,25 +560,54 @@ const PdfImport = (() => {
       // 타브 숫자 없이 오선보에만 있는 음 = 붙임줄로 이어진 음 (Guitar Pro는 이어진 음의 숫자를 생략하기도 함)
       // 증거 세 가지가 모두 있어야 넣음: 짝 없는 기둥 + 그 기둥의 음표머리 + 왼쪽 같은 높이 머리에서 오는 붙임줄
       const used = new Set(m.beats.map(b => b.stem).filter(Boolean));
-      stems.filter(v => !used.has(v) && v.cx > m.x0 + 2 && v.cx < m.x1 - 2 && v.y0 < st.top + sp * 0.5 && v.y1 > st.bottom - sp * 0.5 && !m.beats.some(b => Math.abs(b.x - v.cx) < Math.max(5.5, sp * 1.4)))
+      stems.filter(v => !used.has(v) && v.cx > m.x0 + 2 && v.cx < m.x1 - 2)
         .forEach(v => {
           // 이 기둥에 붙은 음표머리들 (화음이면 여러 개)
           const sh = heads.filter(h => (Math.abs(h.x1 - v.cx) < sp * 0.4 || Math.abs(h.x0 - v.cx) < sp * 0.4) && h.y > v.y0 - sp * 0.8 && h.y < v.y1 + sp * 0.8);
-          const hd = sh[0];
+          const hd = sh.find(h => !m.beats.some(b => Math.abs(b.x - h.x) < sp * 0.78));
           let why = null;
           // 붙임줄: 같은 높이(같은 음)의 앞 머리에서 이 머리로 오는 곡선. 높이가 다르면 이음줄(슬러)이라 제외
-          const tie = hd && arcs.find(c => sh.some(h2 => c.x1 > h2.x - sp * 2 && c.x1 < h2.x + sp * 0.6 && c.x0 < h2.x - sp * 0.8 && Math.abs(c.cy - h2.y) < sp * 1.6 &&
-            (c.x0 < st.x0 + sp * 6 || heads.some(h => !sh.includes(h) && h.x > c.x0 - sp * 1.5 && h.x < c.x0 + sp * 0.8 && Math.abs(h.y - h2.y) < sp * 0.3))));
+          const tie = hd && arcs.find(c => sh.some(h2 => c.x1 > h2.x - sp * 1.4 && c.x1 < h2.x + sp * 0.6 && c.x0 < h2.x - sp * 0.8 && Math.abs(c.cy - h2.y) < sp * 1.6 &&
+            (c.x0 < st.x0 + sp * 6 || heads.some(h => !sh.includes(h) && h.x > c.x0 - sp * (PROF.name === 'guitarpro' ? 1.9 : 1.5) && h.x < c.x0 + sp * 0.8 && Math.abs(h.y - h2.y) < sp * 0.3))));
           if (!hd) why = 'no-head'; else if (!tie) why = 'no-tie';
+          // 벤딩 도착음은 괄호 안의 머리와 기둥만 있고 타브 숫자는 생략될 수 있다.
+          // 양쪽 괄호가 있고 이후 readTechniques에서 실제 벤딩까지 확인될 때만 사용.
+          const paren = dir => shapes.some(s => {
+            if (!s.curve || s.n !== 3 || Math.abs(s.cy - hd.y) >= sp * 0.2 || Math.abs(s.h - sp) >= sp * 0.15) return false;
+            if (Math.abs(s.cx - hd.x - dir * sp) < sp * 0.25) return true;
+            // 임시표가 괄호 안에 있으면 여는 괄호가 더 왼쪽에 있다.
+            return dir < 0 && Math.abs(s.cx - hd.x + 2.15 * sp) < sp * 0.25 &&
+              shapes.some(a => a.curve && a.x0 > s.x1 && a.x1 < hd.x && a.h > 2 * sp && Math.abs(a.cy - hd.y) < sp);
+          });
+          if (hd && !tie && PROF.name === 'guitarpro' && paren(-1) && paren(1)) {
+            (m.bendEnds ||= []).push(Object.assign({ x: hd.x, notes: [], tieFromPrev: true }, noteAt(hd.x, v)));
+          }
           if (!why) m.beats.push(Object.assign({ x: hd.x, notes: [], tieFromPrev: true }, noteAt(hd.x, v)));
           log({ x: v.cx, y: v.cy, method: 'tied-stem', ok: !why, why });
         });
       m.beats.sort((p, q) => p.x - q.x);
       // 셋잇단: 박들 근처의 "3"
-      texts.filter(t => t.str === '3' && t.x > m.x0 + 6 && t.x < m.x1 - 6 && t.y < zoneTop && t.y > zoneBot && t.y > tab.top + tab.sp * 0.8 && (t.y > st.top + sp * 0.5 || t.y < st.bottom - sp * 2.5)).forEach(t => {
+      const bracketed = t => PROF.name === 'guitarpro' && t.y < st.bottom - sp &&
+        [-1, 1].every(dir => shapes.some(s => s.kind === 'S' && s.n === 3 && !s.curve &&
+          s.w > sp && Math.abs(s.cy - t.y) < sp * 1.5 && Math.abs((dir < 0 ? s.x1 : s.x0) - (t.x + t.w / 2)) < sp));
+      texts.filter(t => t.str === '3' && t.x > m.x0 + 6 && t.x < m.x1 - 6 && t.y < zoneTop && t.y > zoneBot && t.y > tab.top + tab.sp * 0.8 && (t.y > st.top + sp * 0.5 || t.y < st.bottom - sp * 2.5 || bracketed(t))).forEach(t => {
         const cand = m.beats.filter(b => !b.grace).sort((a, b) => Math.abs(a.x - t.x) - Math.abs(b.x - t.x)).slice(0, 3);
         cand.forEach(b => b.trip = true);
       });
+      // 다섯잇단음표(5:4): 운지 숫자와 혼동하지 않도록 5개 기둥을
+      // 정확히 묶는 공통 빔과 그 아래의 5가 모두 있을 때만 인정한다.
+      if (PROF.name === 'guitarpro') for (const t of texts) {
+        if (t.str !== '5' || t.x <= m.x0 || t.x >= m.x1 ||
+            t.y >= st.bottom - sp || t.y <= tab.top + tab.sp || t.y < zoneBot) continue;
+        for (const beam of beams) {
+          if (Math.abs(beam.cx - t.x - t.w / 2) > sp || beam.cy < t.y || beam.cy - t.y > sp * 5) continue;
+          const group = m.beats.filter(b => b.stem && b.stem.cx >= beam.x0 - 0.5 && b.stem.cx <= beam.x1 + 0.5);
+          if (group.length !== 5 || group.some(b => b.trip || b.grace || b.dur !== group[0].dur || b.dur < 8)) continue;
+          group.forEach(b => { b.quint = true; });
+          log({ x: t.x, y: t.y, method: 'tuplet-5', ok: true });
+          break;
+        }
+      }
       // 셋잇단 숫자가 글자가 아니라 그림(도형)인 경우: 오선 밖의 작은 "3" 모양
       shapes.filter(s => s.kind === 'F' && s.curve && s.cx > m.x0 + 3 && s.cx < m.x1 - 3 && s.w > sp * 0.6 && s.w < sp * 1.4 && s.h > sp * 0.9 && s.h < sp * 1.7 && inZone(s) && s.cy > tab.top + tab.sp * 0.8 && (s.cy > st.top + sp * 0.5 || s.cy < st.bottom - sp * 1.5) && isDigit3(s, sp, shapes)).forEach(s => {
         const cand = m.beats.filter(b => !b.grace).sort((a, b) => Math.abs(a.x - s.cx) - Math.abs(b.x - s.cx)).slice(0, 3);
@@ -770,6 +821,9 @@ const PdfImport = (() => {
       // 아래·위 25% 안에서 가장 넓게 칠해진 가로줄 (2는 아래, 5·7은 위에 꽉 찬 가로 획)
       const band = (a, b) => { let mx = 0; for (let f = a; f <= b; f += 0.025) mx = Math.max(mx, hFill(f)); return mx; };
       const vr = Math.max(vRuns(0.5), vRuns(0.55)), bot = band(0.03, 0.28), top = band(0.72, 0.97);
+      // 열린 4: 아래쪽 1/3에 폭이 긴 가로획, 그 밑에는 세로 다리만 남는다.
+      // 2는 밑변이 넓다. 같은 글꼴에서도 4 안쪽이 별도 구멍으로 그려지지 않을 수 있다.
+      if (band(0.31, 0.39) > 0.90 && band(0.12, 0.22) < 0.48 && top < 0.8) return [4];
       if (s.w < s.h * 0.62 && vr <= 1) return [1];
       if (bot > 0.85 && top < 0.85) return [2];
       if (top > 0.85 && bot < 0.85) return vr >= 3 ? [5] : [7];
@@ -876,7 +930,7 @@ const PdfImport = (() => {
   // ---------- 6. 박자 합 규칙으로 보정 ----------
   const TK = { 1: 1920, 2: 960, 4: 480, 8: 240, 16: 120, 32: 60 };
   const dotMul = d => d === 2 ? 1.75 : d ? 1.5 : 1;
-  const tk = b => (b.grace || !b.dur) ? 0 : TK[b.dur] * dotMul(b.dot) * (b.trip ? 2 / 3 : 1);
+  const tk = b => (b.grace || !b.dur) ? 0 : TK[b.dur] * dotMul(b.dot) * (b.quint ? 4 / 5 : b.trip ? 2 / 3 : 1);
   const rtk = r => TK[r.dur] * dotMul(r.dot);
   // 간격으로 길이 추측: 악보 프로그램은 긴 음일수록 뒤에 빈 공간을 많이 둬요.
   // 간격^k 비율로 나누고, 실제 음표 길이로 반올림한 뒤 합이 딱 맞게 조정.
@@ -925,6 +979,10 @@ const PdfImport = (() => {
   const tickName = t => { const q = t / 480; return (Math.round(q * 100) / 100) + '박'; };
   function fitMeasure(m, cap, warnings, label) {
     const why = m.why = [];
+    if (m.beats.some(b => b.tremolo)) {
+      why.push('기둥을 가로지르는 트레몰로 빗금이 있어요. 기본 길이와 반복 주법을 확인하세요.');
+      m.guessed = true;
+    }
     let items = m.beats.map(b => ({ x: b.x, b }));
     m.rests.forEach(r => {
       if (!m.beats.some(b => Math.abs(b.x - r.x) < 3)) items.push({ x: r.x, rest: r });
@@ -937,6 +995,19 @@ const PdfImport = (() => {
       const [d, dot] = T2D[cap]; items[0].rest.dur = d; items[0].rest.dot = !!dot;
     }
     let s = sum();
+    // X는 속이 비었는지로 2분과 4분을 가를 수 없다. 모든 트레몰로 X가
+    // 2분일 때만 길이가 맞는 경우로 제한하고 확인 표시를 남긴다.
+    const mutedRolls = m.beats.filter(b => b.tremolo && b.dur === 4 && b.notes.length && b.notes.every(n => n.dead));
+    if (mutedRolls.length && cap - s === mutedRolls.reduce((n, b) => n + tk(b), 0)) {
+      mutedRolls.forEach(b => { b.dur = 2; b.guessDur = true; });
+      why.push('트레몰로가 붙은 X의 기본 길이는 박자 합에 따라 2분으로 추정했어요.');
+      s = sum();
+    }
+    const dotted = m.beats.filter(b => b.dotCandidate && !b.dot && b.dur);
+    if (dotted.length === 1 && cap - s === tk(dotted[0]) / 2) {
+      dotted[0].dot = true; dotted[0].guessDur = true; m.guessed = true;
+      why.push('화음과 겹치는 점을 길이 점으로 읽었어요. 원본과 비교하세요.'); s = sum();
+    }
     const unkB = m.beats.filter(b => !b.grace && !b.dur);
     if (unkB.length && !m.beats.some(b => b.measured)) {
       // 오선보 리듬 정보가 없음(타브만 있는 악보 등): 간격으로 추측
@@ -1101,7 +1172,8 @@ const PdfImport = (() => {
       m.items.forEach(it => {
         // dm = 원본에서 읽은 길이 → 편집기의 자동 리듬 맞춤이 몰래 바꾸지 않음
         if (it.rest) { const b = newBeat(it.rest.dur); b.dot = it.rest.dot === 2 ? 2 : !!it.rest.dot; if (!m.spaced) b.dm = true; nm.beats.push(b); return; }
-        const src = it.b; const b = newBeat(src.dur || 8); b.dot = src.dot === 2 ? 2 : !!src.dot; b.trip = !!src.trip; if (src.grace) b.grace = true;
+        const src = it.b; const b = newBeat(src.dur || 8); b.dot = src.dot === 2 ? 2 : !!src.dot; b.trip = !!src.trip && !src.quint; if (src.grace) b.grace = true;
+        if (src.quint) b.quint = true;
         if (!src.grace && src.measured && !src.guessDur && !m.spaced) b.dm = true;
         if (src.srcPick) b.pick = src.srcPick; // 원본에 적힌 피킹 기호(⊓ V)
         if (src.slash) {
@@ -1138,7 +1210,14 @@ const PdfImport = (() => {
       const p = prevOnString(song, mi, bi, n.s);
       if (p && p.note.f === n.f) n.tie = true; else n.ghost = true;
     })));
-    return { song, warnings, source: PROF.name, systems: sysList.length, pages: doc.numPages, noStd: sysList.filter(s => !s.hasStd).length, debug: DBG || undefined };
+    // 비교용 좌표와 PDF 문서는 악보 객체, 자동 저장, 수정 기록에 넣지 않는다.
+    const original = opts?.preview ? {
+      doc,
+      regions: new Map(allM.map((m, i) => [song.measures[i].id, {
+        page:m.page, left:m.x0, right:m.x1, top:m.sysTop, bottom:m.sysBot
+      }]))
+    } : undefined;
+    return { song, warnings, original, source: PROF.name, systems: sysList.length, pages: doc.numPages, noStd: sysList.filter(s => !s.hasStd).length, debug: DBG || undefined };
   }
 
   // _test: 자동 테스트용 내부 함수 (앱에서는 쓰지 않음)
