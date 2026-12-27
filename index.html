@@ -440,6 +440,19 @@
           <button id="filmNext" aria-label="다음 음" title="다음 음 (→)"><svg viewBox="0 0 24 24"><path d="M17 5h2v14h-2zM5 5l11 7-11 7z"/></svg></button>
           <time id="filmLength">0:00</time>
         </div>
+        <div class="film-row film-volume">
+          <button id="filmMute" type="button" aria-label="음소거" title="음소거" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 9h4l5-4v14l-5-4H3z"/>
+              <path id="filmWaves" d="M15 9a4.5 4.5 0 0 1 0 6M18 6a8.5 8.5 0 0 1 0 12"/>
+              <path id="filmSilent" d="m16 10 5 5m0-5-5 5"/>
+            </svg>
+          </button>
+          <label for="filmVolume">영상 음량</label>
+          <input type="range" id="filmVolume" min="0" max="100" step="1" value="25" aria-describedby="filmVolumeHint">
+          <output id="filmVolumeValue" for="filmVolume">25%</output>
+        </div>
+        <div id="filmVolumeHint">미리보기와 저장할 MP4에 함께 적용돼요.</div>
       </div>
     </section>
     <section class="film-settings">
