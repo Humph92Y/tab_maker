@@ -127,6 +127,10 @@ function renderScore(el, song, st) {
         // 피킹 표기
         const pk = b.pick || (view.picks ? b.pa : null);
         if (pk && !rest) o += pickGlyph(cx, R.pickY, pk, !!b.pick);
+        if (!pk && b.notes.length >= 3) {
+          const name = strumLabel(song, m, b);
+          if (name) o += `<text class="tab-chord" x="${cx}" y="${R.pickY}" text-anchor="middle" font-size="13" font-weight="700">${esc(name)}</text>`;
+        }
         // 팜뮤트 / 렛링 표시 (구간 시작에만 글자)
         const prevB = bi > 0 ? m.beats[bi - 1] : null;
         const pm = b.notes.some(n => n.pm), lr = b.notes.some(n => n.lr);

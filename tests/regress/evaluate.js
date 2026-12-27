@@ -71,7 +71,7 @@ function fromTruth(truth, id, pdf) {
 // .rhythm.json (실제 PDF에서 눈으로 확인한 리듬 기호): "8. /8 /16 R4 8g"
 const TK = { 1: 1920, 2: 960, 4: 480, 8: 240, 16: 120, 32: 60 };
 function parseSig(tok) {
-  const m = tok.match(/^(\/)?(R)?(\d+)(\.{0,2})(3)?(g)?$/); if (!m) throw new Error('bad token ' + tok);
+  const m = tok.match(/^(\/)?(R)?(32|16|8|4|2|1)(\.{0,2})(3)?(g)?$/); if (!m) throw new Error('bad token ' + tok);
   const value = +m[3], dot = m[4].length, tuplet = m[5] ? 3 : 0, grace = !!m[6];
   let dur = TK[value]; if (dot === 2) dur *= 1.75; else if (dot) dur *= 1.5; if (tuplet) dur = dur * 2 / 3; if (grace) dur = 0;
   return { dur, type: grace ? 'grace' : m[1] ? 'slash' : m[2] ? 'rest' : 'note', value, dot, tuplet };
@@ -129,7 +129,7 @@ async function evaluateDoc(gt, pdfPath, opts) {
     // 못 읽은 악보도 점수에 넣음: 정답의 음·쉼표를 하나도 못 찾은 것으로 셈 (재현율 0%)
     out.error = String(e.message || e);
     const S = { gtRest: 0, pRest: 0, restTP: 0, gtOn: 0, pOn: 0, onTP: 0, gtEv: 0, durOk: 0, notesN: 0, notesOk: 0, typeN: 0, typeOk: 0, techN: 0, techOk: 0 };
-    (gt.measures || []).filter(m => m.status !== 'snapshot').forEach(gm => { const r = scoreMeasure(gm, null, gt.fields || ['dur', 'rest']); Object.keys(S).forEach(k => S[k] += r[k]); out.verified++; out.failList.push(gm.n); });
+    (gt.measures || []).filter(m => m.status === 'verified').forEach(gm => { const r = scoreMeasure(gm, null, gt.fields || ['dur', 'rest']); Object.keys(S).forEach(k => S[k] += r[k]); out.verified++; out.failList.push(gm.n); });
     out.sums = S; out.current = {}; out.diffs = {}; out.metaChecks = 0;
     return out;
   }
@@ -141,6 +141,7 @@ async function evaluateDoc(gt, pdfPath, opts) {
   (gt.measures || []).forEach(gm => {
     const pm = pms[gm.n - 1];
     if (gm.status === 'snapshot') { out.snapshot[gm.n] = gm.hash; return; }
+    if (gm.status !== 'verified') return;
     const r = scoreMeasure(gm, pm, gt.fields || ['dur', 'rest']);
     Object.keys(S).forEach(k => S[k] += r[k]);
     out.verified++;

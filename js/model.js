@@ -40,6 +40,24 @@ function measureTs(song, mi) { for (let i = mi; i >= 0; i--) if (song.measures[i
 function measureCapacity(ts) { return ts[0] * 1920 / ts[1]; }
 function measureFill(m) { return m.beats.reduce((a, b) => a + beatTicks(b), 0); }
 function noteMidi(song, n) { return TUNINGS[song.tuning].midi[n.s] + n.f; }
+// Read pitches from the TAB, independent of chord labels on a vocal staff.
+function tabChordName(song, beat) {
+  if (beat.notes.length < 3) return '';
+  const pitches = beat.notes.filter(n => !n.dead).map(n => noteMidi(song, n)).sort((a,b) => a-b);
+  const pcs = [...new Set(pitches.map(p => p % 12))];
+  if (pcs.length < 3) return '';
+  const names = { '0,4,7':'', '0,3,7':'m', '0,4,7,10':'7', '0,4,7,11':'maj7',
+    '0,3,7,10':'m7', '0,3,6':'dim', '0,4,8':'aug', '0,2,7':'sus2', '0,5,7':'sus4' };
+  for (const root of pcs) {
+    const key = pcs.map(p => (p-root+12)%12).sort((a,b) => a-b).join(',');
+    if (names[key] !== undefined) return NOTE_NAMES[root] + names[key] + (pcs[0] === root ? '' : '/' + NOTE_NAMES[pcs[0]]);
+  }
+  return '';
+}
+function strumLabel(song, measure, beat) {
+  if (beat.slash || beat.notes.length < 3) return '';
+  return song.view?.strumChords || measure.beats.some(b => b.slash) ? tabChordName(song, beat) : '';
+}
 function noteAt(beat, s) { return beat ? beat.notes.find(n => n.s === s) : null; }
 
 // 곡 전체를 한 줄로 펼친 박 목록 (시작 위치 tick 포함)

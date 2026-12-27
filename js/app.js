@@ -301,7 +301,7 @@ function diagHtml(mi) {
   const unitName = { 2: '2분음표', 4: '4분음표', 8: '8분음표', 16: '16분음표' }[ts[1]] || '박';
   let h = `<div class="diag ${prob}">`;
   // PDF에서 불러올 때 남긴 이유 (원본에서 읽은 길이는 바꾸지 않고, 왜 확인이 필요한지만 적어 둠)
-  const why = m.check && Array.isArray(m.checkWhy) && m.checkWhy.length ? `<div class="dx muted">📄 PDF에서 읽을 때: ${m.checkWhy.map(esc).join(' · ')}</div>` : '';
+  const why = m.check && Array.isArray(m.checkWhy) && m.checkWhy.length ? `<div class="dx muted">📄 악보를 읽을 때: ${m.checkWhy.map(esc).join(' · ')}</div>` : '';
   if (prob === 'over' || prob === 'under') {
     popCands = rhythmCandidates(song, mi);
     const best = popCands.find(c => keepsManual(m, c)) || popCands[0];
@@ -866,7 +866,7 @@ $('bOpen').onclick = () => $('fileInput').click();
 if (IS_IOS) $('fileInput').removeAttribute('accept');
 $('fileInput').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  if (/\.pdf$/i.test(f.name)) { status('PDF는 "PDF 악보 불러오기" 버튼으로 열어주세요', true); return; }
+  if (/\.pdf$/i.test(f.name)) { status('PDF는 "PDF·이미지 불러오기" 버튼으로 열어주세요', true); return; }
   try {
     const buf = await f.arrayBuffer();
     const r = await MusicXML.importFile(f.name, buf);
@@ -1003,25 +1003,43 @@ $('bImportPdf').onclick = () => $('pdfInput').click();
 $('pdfInput').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   const busy = $('busy'), bt = $('busyText');
-  busy.classList.remove('hidden'); bt.textContent = 'PDF 읽는 중...';
+  const image = /^image\//.test(f.type) || /\.(png|jpe?g|webp)$/i.test(f.name);
+  busy.classList.remove('hidden'); bt.textContent = image ? '코드와 스트로크 읽는 중...' : 'PDF 읽는 중...';
   try {
-    if (!window.pdfjsLib) throw new Error('NO_LIB');
-    if (window.pdfjsLib.GlobalWorkerOptions) window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
-    const buf = new Uint8Array(await f.arrayBuffer());
-    const copy = OmrLog.isOn() ? buf.slice() : null; // pdf.js 가 원본 버퍼를 넘겨받아 비우므로 수정 기록용 사본
-    const r = await PdfImport.importPdf(window.pdfjsLib, buf, (p, n) => { bt.textContent = `악보 인식 중... (${p} / ${n} 페이지)`; }, { preview:true });
+    let r, copy;
+    if (image) r = {song:await StrumImage.importImage(f), source:'strum-image'};
+    else {
+      if (!window.pdfjsLib) throw new Error('NO_LIB');
+      if (window.pdfjsLib.GlobalWorkerOptions) window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
+      const buf = new Uint8Array(await f.arrayBuffer());
+      copy = OmrLog.isOn() ? buf.slice() : null;
+      r = await PdfImport.importPdf(window.pdfjsLib, buf, (p, n) => { bt.textContent = `악보 인식 중... (${p} / ${n} 페이지)`; }, { preview:true, readScans:StrumImage.readScans });
+    }
     originalPdf?.doc.destroy().catch(() => {});
     originalPdf = r.original;
     snapshot();
     song = fixSong(r.song); sel = { mi: 0, bi: 0, s: 0 };
     if (copy) { await OmrLog.recordImport(song, copy, { source: r.source, pages: r.pages }); syncOmrLog(); }
     changed(true);
+    if (image || r.source === 'strum-scan') {
+      const beats = song.measures.flatMap(m => m.beats);
+      const count = beats.filter(b => b.slash).length;
+      const summary = `이미지 인식 시험판 · 코드 ${beats.length-count}개, 빗금 ${count}개, ${song.measures.length}마디`;
+      status(summary);
+      alert(summary + '\n\n표준 튜닝, 4/4, 100 BPM으로 열었어요. 코드 이름은 운지로 추정해요.\n한 자리 프렛과 기둥·빔이 있는 스트로크용이에요. 두 자리 프렛, 쉼표, 점음표 등은 누락될 수 있어요. 원본과 비교해 주세요.\n\n되돌리기 Ctrl+Z');
+      return;
+    }
     const chk = song.measures.filter(m => m.check).length;
     status(`"${song.title}" 악보를 불러왔어요: ${song.measures.length}마디. ${chk ? `⚠ 표시된 ${chk}마디는 원본과 한 번 비교해 주세요.` : '박자 합 경고가 없어요. 음 길이와 주법은 원본과 비교해 주세요.'}`);
     alert(`✅ PDF 인식 완료\n\n제목: ${song.title}\n마디: ${song.measures.length}개\n빠르기: ${tempoText(song)}${song.tempoMark ? ` (4분음표 기준 ${song.bpm} BPM)` : ' BPM'}\n박자: ${song.ts[0]}/${song.ts[1]} · 튜닝: ${TUNINGS[song.tuning].name}\n\n${chk ? `⚠ 주황색 마디 번호(${chk}개)는 박자 합이 안 맞거나 일부 길이를 추측한 곳이에요.\n원본에서 읽은 길이는 그대로 두었으니, 원본과 비교해서 필요하면 고쳐 주세요.` : '박자 합 경고가 없어요. 음 길이와 주법은 원본과 비교해 주세요.'}\n\n(되돌리려면 Ctrl+Z)`);
   } catch (err) {
     console.error(err);
-    const msg = err && err.message === 'SCANNED' ? '이 PDF는 악보가 사진(그림)으로 들어 있어요. (스캔·사진 PDF)\n지금은 글자·선으로 된 PDF만 정확히 읽을 수 있어요.\nGuitar Pro, MuseScore 등에서 "PDF로 내보내기"한 파일을 써 주세요.' : err && err.message === 'NO_TAB' ? '이 PDF에서 타브(6줄) 악보를 찾지 못했어요.\n스캔하거나 사진으로 찍은 PDF는 아직 인식할 수 없어요.\n(Guitar Pro, MuseScore 등에서 내보낸 PDF는 인식돼요)' : '이 PDF를 읽지 못했어요. (' + (err && err.message) + ')';
+    if (image || err.message === 'NO_STRUM') {
+      alert(err.message === 'IMAGE_SIZE' ? '이미지가 너무 커요. 타브 부분만 잘라서 넣어 주세요.' : '코드 운지와 빗금을 함께 찾지 못했어요. 6줄 타브와 그 아래 리듬이 수평으로 선명하게 보이는 이미지를 넣어 주세요.');
+      status('이미지 인식 실패', true);
+      return;
+    }
+    const msg = ['SCANNED','NO_TAB'].includes(err?.message) ? '6줄 타브를 찾지 못했어요. 스캔 PDF는 코드와 빗금이 있는 타브만 시험 지원해요. 원본에서 PDF로 내보낸 파일을 사용해 보세요.' : '이 PDF를 읽지 못했어요. (' + err?.message + ')';
     alert(msg); status('PDF 인식 실패', true);
   } finally { busy.classList.add('hidden'); }
 };
