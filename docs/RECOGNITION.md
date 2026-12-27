@@ -88,12 +88,12 @@ TAB_REGRESS_DIR=/mnt/project-files/regression node tools/regress.js   # 악보�
 
 ## 6. 앞으로: 규칙 + 학습 분류기 (hybrid OMR)
 
-지금은 규칙만으로 판단해요. 나중에 학습된 기호 분류기를 넣을 때도 앱 전체를 바꾸지 않도록 연결점을 만들어 뒀어요.
+벡터 PDF 기호는 규칙으로 판단해요. 이미지의 한 자리 프렛은 별도 [숫자 모델](STRUM.md)을 써요.
 
 - `PdfImport.registerClassifier(kind, fn, minConfidence)`
   - kind: `'rest'`, `'slash'` (필요한 곳에 하나씩 추가)
   - `fn(features)` → `{ label, confidence }`. 확신도가 기준(기본 0.9) 이상이고 규칙과 다를 때만 규칙 판단을 대신해요.
   - 등록된 분류기가 없으면 동작은 지금과 똑같아요.
 - 입력 특징: `symbolFeatures(shape, sp)` = 오선 간격으로 나눈 크기, 꼭짓점 수, 곡선 여부, 칠한 비율, 갈고리 수.
-- 스캔 PDF는 그림에서 같은 모양의 기호 후보(③)를 만들어 내는 앞단을 따로 만들고, ④~⑥은 그대로 쓰는 방향이에요.
+- 모든 페이지가 이미지인 PDF의 코드 반주는 브라우저에서 각 페이지를 캔버스로 읽고 이미지 인식기에 전달해요.
 - 분류기를 넣을 때도 같은 회귀 검사를 통과해야 해요. 출처별로 켜고 끌 수 있게 프로필에 넣어요.

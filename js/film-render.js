@@ -15,6 +15,7 @@ const FilmRender = (() => {
         t: lead + tk(onset - base) - (beat.grace ? 0.07 : 0),
         d: beat.grace ? 0.07 : tk(ticks),
         mi,
+        chord: strumLabel(song, song.measures[mi], beat),
         notes: beat.notes.map((n) => ({ ...n }))
       }))
       .sort((a, b) => a.t - b.t);
@@ -380,6 +381,7 @@ const FilmRender = (() => {
       }
       const tech = b.notes.map(technique).filter(Boolean)[0];
       if (tech) label(c, tech, xx, 112, 15, col);
+      else if (b.chord) label(c, b.chord, xx, 96, b.chord.length > 4 ? 10 : 14, col, 700);
     }
     c.restore();
   }

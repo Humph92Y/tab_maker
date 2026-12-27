@@ -78,3 +78,14 @@ test('슬라이드가 같은 줄의 다음 프렛으로 이동하며 탐색 순�
   assert.ok(pos(0) < mid && mid < pos(0.5));
   assert.equal(pos(0.445), mid);
 });
+test('스트로크 타브의 운지와 리듬으로 영상에 코드 표시', () => {
+  const s = score();
+  const chord = () => [2, 3, 2, 0].map((f, i) => c.newNote(i, f));
+  s.measures[0].beats = [
+    { ...c.newBeat(4), notes: chord() },
+    { ...c.newBeat(8), notes: chord(), slash: true }
+  ];
+  const clip = plan(s, { from: 0, to: 0, speed: 1 });
+  assert.deepEqual(Array.from(clip.beats, b => b.chord), ['D', '']);
+  assert.deepEqual(Array.from(clip.beats, b => b.d), [0.5, 0.25]);
+});

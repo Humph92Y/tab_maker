@@ -224,14 +224,15 @@ const PdfImport = (() => {
     }
     // 리듬을 어디서 읽을지: ① 타브 아래에 기둥·빔이 그려진 악보(Guitar Pro 등) → 타브 리듬
     // ② 아니면 바로 위 오선보가 이 기타의 오선보일 때만 오선보 리듬 (보컬 오선보 등 다른 악기면 쓰지 않음)
-    const tr = findTabRhythm(tab, shapes, measures);
+    const strum = addStrumHeads(tab, shapes, texts, measures);
+    const tr = strum || findTabRhythm(tab, shapes, measures);
     if (ctx) ctx.rhythmSource = tr ? 'tab' : stdStaff ? 'std' : 'none';
     if (tr) readTabRhythm(measures, tab, tr, texts, shapes, bx);
     else if (stdStaff && stdMatchesTab(measures, stdStaff, texts, shapes)) readRhythm(measures, stdStaff, texts, shapes, bx, tab, ctx && ctx.ceil);
     else if (stdStaff && ctx) ctx.rhythmSource = 'other-staff';
     // 타브 안의 리듬 빗금(/) 개수: 오선보에서 찾은 빗금과 맞는지 확인용.
     //  오선보 리듬이 없으면 빗금 자리에 박을 만들고 길이는 간격으로 추측(확인 표시)
-    const tsl = !PROF.tabSlashes ? [] : slashHeads(shapes, s => s.cy < tab.top - sp * 0.5 && s.cy > tab.bottom + sp * 0.5 && s.cx > tab.x0 && s.cx < tab.x1, sp * 0.75);
+    const tsl = strum ? strum.heads : !PROF.tabSlashes ? [] : slashHeads(shapes, s => s.cy < tab.top - sp * 0.5 && s.cy > tab.bottom + sp * 0.5 && s.cx > tab.x0 && s.cx < tab.x1, sp * 0.75);
     measures.forEach(m => {
       const xs = tsl.filter(s => s.cx > m.x0 + 1 && s.cx < m.x1 - 1);
       if (!xs.length && !m.beats.some(b => b.slash)) return;
@@ -253,6 +254,45 @@ const PdfImport = (() => {
       out.push(m);
     });
     return out;
+  }
+
+  // Mixed voicings and rhythmic slashes share the TAB's own rhythm.
+  // Match the lower left of a rising head to a stem BEFORE assigning beams.
+  // A slide, an unstemmed slash or a vocal note is insufficient evidence.
+  function addStrumHeads(tab, shapes, texts, measures) {
+    if (!measures.some(m => m.beats.some(b => b.notes.length >= 3))) return null;
+    const { sp, top, bottom, x0, x1 } = tab;
+    const inside = s => s.cx > x0 && s.cx < x1 && s.cy < top - sp && s.cy > bottom + sp;
+    const heads = slashHeads(shapes, inside, sp * .8);
+    for (const s of shapes) {
+      if (s.kind === 'S' && s.n === 2 && inside(s) && s.lw >= sp * .13 &&
+          s.w >= sp * .55 && s.w <= sp * 2 && s.h >= sp * .8 && s.h <= sp * 2.5 &&
+          (s.pts[1][0]-s.pts[0][0])*(s.pts[1][1]-s.pts[0][1]) > 0) heads.push(s);
+    }
+    for (const t of texts) {
+      if (!/^[/⁄∕]$/.test(t.str)) continue;
+      const h = { x0:t.x, cx:t.x+t.w/2, y0:t.y, cy:t.y+t.h*.4 };
+      if (inside(h)) heads.push(h);
+    }
+    if (!heads.length) return null;
+    const vs = verticals2(shapes).filter(v => v.cx > x0 && v.cx < x1);
+    const below = vs.filter(v => v.y0 < bottom - sp*.45 && v.y0 > bottom - sp*5 && v.y1 < top);
+    const hits = [];
+    for (const head of heads) {
+      const m = measures.find(m => head.cx > m.x0 && head.cx < m.x1);
+      if (!m) continue;
+      const stem = below.find(v => Math.abs(v.cx-head.x0) < sp*.42 && Math.abs(v.y1-head.y0) < sp*.52);
+      if (!stem || hits.some(t => t.stem === stem) || m.beats.some(b => Math.abs(b.x-stem.cx) < sp*.7)) continue;
+      hits.push({ m, stem, head });
+    }
+    if (!hits.length) return null;
+    const yb = med(hits.map(t => t.stem.y0));
+    const stems = below.filter(v => Math.abs(v.y0-yb) < sp*.45);
+    if (!hits.every(t => stems.includes(t.stem))) return null;
+    const up = vs.filter(v => v.y0 >= top-sp*.12 && v.y0 < top+sp*1.2 && v.y1 < top+sp*4 && v.h > sp*.7);
+    for (const {m,stem} of hits) m.beats.push({x:stem.cx,notes:[],slash:true});
+    for (const m of measures) m.beats.sort((a,b) => a.x-b.x);
+    return { yb, stems, up, heads: hits.map(t => t.head) };
   }
 
   // ---------- 3-1. 타브 아래 리듬(기둥·빔) 찾기 ----------
@@ -293,6 +333,9 @@ const PdfImport = (() => {
     const gcode = t => t.str.charCodeAt(0);
     const glyphs = texts.filter(t => t.str.length === 1 && gcode(t) >= 0xE000);
     const beams = shapes.filter(s => s.kind === 'F' && !s.curve && (s.n === 4 || s.n === 5) && s.w > 1.5 && s.h < sp * 0.7 && s.y0 > yb - sp * 0.6 && s.y1 < yb + sp * 2.2);
+    if (tr.heads) beams.push(...shapes.filter(s => s.kind === 'S' && !s.curve && s.h < sp*.2 &&
+      s.lw > sp*.14 && s.w > sp*.6 && s.cy > yb-sp*.55 && s.cy < Math.min(tab.bottom-sp*.15,yb+sp*2))
+      .map(s => ({...s, h:s.lw})));
     const dotsV = shapes.filter(s => s.kind === 'F' && s.curve && s.w > 0.6 && s.w < sp * 0.5 && s.h > 0.6 && s.h < sp * 0.5 && Math.abs(s.w - s.h) < 0.5).map(s => ({ x: s.cx, y: s.cy }));
     const dots = glyphs.filter(t => gcode(t) === SMUFL_DOT).map(t => ({ x: t.x + t.w / 2, y: t.y })).concat(dotsV);
     // 점은 바로 왼쪽 기둥의 것: 다음 기둥보다 오른쪽 점은 세지 않음
@@ -325,7 +368,8 @@ const PdfImport = (() => {
     };
     // 기둥 하나의 길이: 짧은 기둥=2분, 빔/꼬리 개수, 점
     function stemDur(v, bt) {
-      const stub = v.y1 < tab.bottom - sp * 0.3 && v.h < sp * 1.6;
+      const stub = v.y1 < tab.bottom - sp * 0.3 && v.h < sp * 1.6 &&
+        !(tr.heads && bt.notes.length >= 3 && v.y1 > tab.bottom - sp*.72);
       if (stub) { bt.dur = 2; bt.measured = true; bt.ev = 'short-stem'; }
       else {
         // 이 기둥 아랫끝에 실제로 붙은 빔만 셈 (높이별로 1개씩)
@@ -349,6 +393,9 @@ const PdfImport = (() => {
         if (bt.grace) { bt.dur = 8; return; }
         const v = tr.stems.filter(v => Math.abs(v.cx - bt.x) < sp * 0.7).sort((a, b) => Math.abs(a.cx - bt.x) - Math.abs(b.cx - bt.x))[0];
         bt.stem = v || null;
+        if (!v && tr.up && bt.notes.length >= 3 && tr.up.some(s => Math.abs(s.cx-bt.x) < sp*.55)) {
+          bt.dur = 4; bt.measured = true; bt.ev = 'up-stem'; return;
+        }
         if (!v) { bt.dur = 1; bt.measured = true; bt.ev = 'no-stem'; return; } // 기둥 없음 = 온음표
         stemDur(v, bt);
       });
@@ -1116,6 +1163,13 @@ const PdfImport = (() => {
     if (meta.tempo && (meta.tempo.unit !== 4 || meta.tempo.dot)) song.tempoMark = meta.tempo; // 원본 템포 표기 (예: ♪ = 154)
     song.view.perLine = 4;
     const allM = []; sysList.forEach(s => s.measures.forEach(m => allM.push(m)));
+    if (allM.some(m => m.beats.some(b => b.slash))) song.view.strumChords = true;
+    if (!allM.length && imgPages === doc.numPages && opts?.readScans) {
+      try {
+        const song = await opts.readScans(doc, onProgress);
+        return { song, pages:doc.numPages, source:'strum-scan' };
+      } finally { await doc.destroy(); }
+    }
     if (!allM.length) throw new Error(imgPages ? 'SCANNED' : 'NO_TAB');
     // 박자표 결정
     const rawSum = m => m.beats.reduce((a, b) => a + tk(b), 0) + m.rests.filter(r => !m.beats.some(b => Math.abs(b.x - r.x) < 3)).reduce((a, r) => a + rtk(r), 0);

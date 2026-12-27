@@ -7,6 +7,15 @@ const assert = require('node:assert');
 const fs = require('fs'), path = require('path');
 const E = require('./regress/evaluate.js');
 
+test('검토 중인 마디는 인식 실패 시에도 정답 수에서 제외', async () => {
+  const measures = ['verified','review','snapshot'].map((status,i) => ({n:i+1,status,events:E.sigToEvents('83 83 83')}));
+  assert.deepStrictEqual(measures[0].events.map(e=>e.on), [0,160,320]);
+  const r = await E.evaluateDoc({measures}, path.join(__dirname, 'not-an-input.pdf'));
+  assert.ok(r.error);
+  assert.strictEqual(r.verified, 1);
+  assert.deepStrictEqual(r.failList, [1]);
+});
+
 const dirs = [path.join(__dirname, 'fixtures'), path.join(__dirname, 'fixtures-scan')];
 if (process.env.TAB_REGRESS_DIR) dirs.push(process.env.TAB_REGRESS_DIR);
 
