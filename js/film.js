@@ -4,6 +4,9 @@
     canvas = $('filmCanvas'),
     seek = $('filmSeek'),
     play = $('filmPlay');
+  const volume = $('filmVolume'),
+    mute = $('filmMute'),
+    soundOn = $('filmSound');
   const fields = $('filmFields'),
     from = $('filmFrom'),
     to = $('filmTo'),
@@ -17,7 +20,10 @@
     pos = 0,
     buffer,
     ctx,
+    gain,
     source;
+  let preparing = false,
+    lastAudible = 25;
   let startTime = 0,
     raf = 0,
     run = 0,
@@ -39,8 +45,8 @@
         ? '이 구간에 음이 없어요. 악보에서 프렛을 입력하거나 다른 구간을 선택하세요.'
         : plan.duration > 600
           ? '10분 이내로 구간을 줄여 주세요.'
-          : $('filmSound').checked && Player.getVolume() === 0
-            ? '재생 탭의 음량이 0이라 소리가 나지 않아요.'
+          : !soundOn.checked
+            ? '음소거 상태예요. MP4도 소리 없이 저장돼요.'
             : '현재 악보와 재생 탭의 기타 톤을 사용해요.'
     );
   }
@@ -69,7 +75,8 @@
       source.disconnect();
       source = null;
     }
-    if (playing && notice.textContent.startsWith('기타 소리를 준비')) info();
+    if (preparing) info();
+    preparing = false;
     setPlaying(false);
   }
   function update() {
@@ -89,10 +96,10 @@
     draw();
   }
   async function sound() {
-    if (!$('filmSound').checked) return null;
     if (!buffer) {
       const offline = new OfflineAudioContext(2, Math.ceil(plan.duration * 48000), 48000);
-      buffer = createTabPlayer(offline)(song, plan.opts, plan.lead, Player.getVolume());
+      // 한 번만 합성하고 미리보기와 MP4에서 각각 마지막에 음량을 적용한다.
+      buffer = createTabPlayer(offline)(song, plan.opts, plan.lead, 1);
       const current = buffer;
       try {
         await current;
@@ -102,6 +109,34 @@
       }
     }
     return buffer;
+  }
+  async function startAudio(id, catchUp = false) {
+    preparing = true;
+    try {
+      ctx ||= new (window.AudioContext || window.webkitAudioContext)();
+      if (!gain) {
+        gain = ctx.createGain();
+        gain.connect(ctx.destination);
+      }
+      await ctx.resume();
+      if (id !== run) return;
+      if (!buffer) message('기타 소리를 준비하고 있어요…');
+      const audio = await sound();
+      if (id !== run) return;
+      // 무음으로 시작했다가 소리를 켜면 진행 중인 화면에 맞춰 합류한다.
+      if (catchUp) pos = Math.min(plan.duration, performance.now() / 1000 - startTime);
+      if (pos >= plan.duration) return;
+      gain.gain.cancelScheduledValues(ctx.currentTime);
+      gain.gain.setValueAtTime(+volume.value / 100, ctx.currentTime);
+      source = ctx.createBufferSource();
+      source.buffer = audio;
+      source.connect(gain);
+      startTime = ctx.currentTime - pos;
+      source.start(0, pos);
+      info();
+    } finally {
+      if (id === run) preparing = false;
+    }
   }
   async function toggle() {
     if (job || play.disabled) return;
@@ -113,18 +148,9 @@
     setPlaying(true);
     if (pos >= plan.duration - 0.001) pos = 0;
     try {
-      if ($('filmSound').checked) {
-        ctx ||= new (window.AudioContext || window.webkitAudioContext)();
-        await ctx.resume();
+      if (soundOn.checked) {
+        await startAudio(id);
         if (id !== run) return;
-        message('기타 소리를 준비하고 있어요…');
-        const audio = await sound();
-        if (id !== run) return;
-        source = ctx.createBufferSource();
-        source.buffer = audio;
-        source.connect(ctx.destination);
-        startTime = ctx.currentTime - pos;
-        source.start(0, pos);
       } else startTime = performance.now() / 1000 - pos;
       info();
       const tick = () => {
@@ -170,6 +196,7 @@
     from.value = loop ? Math.max(1, Math.min(last + 1, +$('loopA').value || 1)) : 1;
     to.value = loop ? Math.max(+from.value, Math.min(+to.max, +$('loopB').value || last + 1)) : last + 1;
     rate.value = $('speed').value;
+    restoreVolume();
     dialog.showModal();
     dialog.scrollTop = 0;
     if (!view.background) {
@@ -193,6 +220,7 @@
   });
   dialog.addEventListener('keydown', (e) => {
     if (e.target.matches('input,select') || e.altKey || e.metaKey || e.ctrlKey) return;
+    if (e.target === mute && e.key === ' ') return;
     if (e.key === ' ') {
       e.preventDefault();
       if (!e.repeat) toggle();
@@ -239,10 +267,45 @@
     view.showTab = e.target.checked;
     draw();
   };
-  $('filmSound').onchange = () => {
-    stop();
-    info();
-  };
+  const volumeKey = 'gtab-film-volume';
+  function restoreVolume() {
+    if (volume.dataset.ready) return;
+    volume.dataset.ready = '1';
+    let level = Math.min(25, Math.round(Player.getVolume() * 100));
+    try {
+      const pref = JSON.parse(localStorage.getItem(volumeKey));
+      if (Number.isInteger(pref?.level) && pref.level >= 0 && pref.level <= 100) level = pref.level;
+      if (Number.isInteger(pref?.last) && pref.last > 0 && pref.last <= 100) lastAudible = pref.last;
+    } catch {}
+    setVolume(level, false);
+  }
+  function setVolume(level, persist = true) {
+    const audible = level > 0;
+    if (audible) lastAudible = level;
+    volume.value = level;
+    $('filmVolumeValue').textContent = level + '%';
+    volume.setAttribute('aria-valuetext', level + '%');
+    soundOn.checked = audible;
+    mute.setAttribute('aria-pressed', String(!audible));
+    mute.title = audible ? '음소거' : '음소거 해제';
+    if (!persist) return;
+    try {
+      localStorage.setItem(volumeKey, JSON.stringify({ level, last: lastAudible }));
+    } catch {}
+    if (source) gain.gain.setTargetAtTime(level / 100, ctx.currentTime, 0.01);
+    else if (playing && audible && !preparing) {
+      const id = run;
+      startAudio(id, true).catch((e) => {
+        if (id !== run) return;
+        stop();
+        message('재생 오류 · ' + e.message, true);
+      });
+    }
+    if (!preparing) info();
+  }
+  volume.oninput = () => setVolume(+volume.value);
+  mute.onclick = () => setVolume(soundOn.checked ? 0 : lastAudible);
+  soundOn.onchange = () => setVolume(soundOn.checked ? lastAudible : 0);
   $('filmUpload').onclick = () => $('filmPhoto').click();
   $('filmPhoto').onchange = async (e) => {
     const file = e.target.files[0];
@@ -293,7 +356,7 @@
     fields.disabled = on;
     save.hidden = on;
     cancel.hidden = progress.hidden = !on;
-    for (const el of [play, seek, $('filmPrev'), $('filmNext'), $('filmCheck')]) el.disabled = on;
+    for (const el of [play, seek, volume, mute, $('filmPrev'), $('filmNext'), $('filmCheck')]) el.disabled = on;
     $('filmClose').disabled = on;
   }
   dialog.oncancel = (e) => {
@@ -311,7 +374,8 @@
     progress.value = 0;
     message('영상을 준비하고 있어요…');
     try {
-      const audio = await sound();
+      const level = +volume.value / 100;
+      const audio = level ? await sound() : null;
       job.signal.throwIfAborted();
       const blob = await FilmExport.make(
         plan,
@@ -323,7 +387,8 @@
         (p) => {
           progress.value = p;
           message('MP4 만드는 중 · ' + Math.floor(p * 100) + '%');
-        }
+        },
+        level
       );
       downloadBlob(blob, safeName() + '_' + from.value + '-' + to.value + '.mp4');
       message('저장 완료 · ' + (blob.size / 1e6).toFixed(1) + ' MB');

@@ -11,7 +11,7 @@ const FilmExport = (() => {
       document.head.appendChild(script);
     });
   }
-  async function make(plan, view, audio, width, fps, signal, report) {
+  async function make(plan, view, audio, width, fps, signal, report, volume = 1) {
     if (!window.VideoEncoder || !window.VideoFrame)
       throw Error('이 브라우저에서는 MP4를 저장할 수 없어요. 최신 Chrome 또는 Edge에서 열어 주세요.');
     const height = (width * 16) / 9;
@@ -116,6 +116,8 @@ const FilmExport = (() => {
           if (n > 0) {
             const data = new Float32Array(channels.length * n);
             channels.forEach((ch, k) => data.set(ch.subarray(sample, stop), k * n));
+            // 인코딩할 조각만 조절한다. 미리보기와 공유하는 원본 버퍼는 그대로 둔다.
+            if (volume !== 1) for (let j = 0; j < data.length; j++) data[j] *= volume;
             const packet = new AudioData({
               format: 'f32-planar',
               sampleRate: audio.sampleRate,
