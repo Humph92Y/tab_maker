@@ -106,7 +106,17 @@ const RhythmEngine = (() => {
           candidates.push({ b, v, dir, read, score: dx + Math.abs(gap - 0.53) * 0.25 + (read ? 0 : 1) });
         }
       }
-      if (candidates.length) found.push(candidates.sort((a, b) => a.score - b.score)[0]);
+      if (!candidates.length) continue;
+      const a = candidates.sort((a, b) => a.score - b.score)[0];
+      // Open stems are drawn as two symmetric strokes. Coincident fill/stroke
+      // paths and stems belonging to separate voices are not an open stem.
+      a.half = !a.read && candidates.some(({ dir, v, read }) => {
+        const gap = Math.abs(a.v.cx - v.cx) / sp;
+        return dir === a.dir && !read && gap > 0.2 && gap < 0.49 &&
+          Math.abs((a.v.cx + v.cx) / 2 - b.x) < sp * 0.08 &&
+          Math.abs(a.v.y0 - v.y0) < sp * 0.1 && Math.abs(a.v.y1 - v.y1) < sp * 0.1;
+      });
+      found.push(a);
     }
     // A separate horizontal rhythm row is owned by readTabRhythm. Its
     // rests and dots may be below the strings, outside the inline zone.
@@ -122,16 +132,16 @@ const RhythmEngine = (() => {
       const localInk = ink.filter(
         (t) => t.x > tab.x0 && t.x < tab.x1 && t.y > tab.bottom - sp && t.y < tab.top + sp
       );
-      const evidence = flags.some(Boolean) || localInk.some((t) => /^(dot|rest|common|ts)/.test(t.label));
+      const evidence = found.some((a) => a.half) || flags.some(Boolean) || localInk.some((t) => /^(dot|rest|common|ts)/.test(t.label));
       if (evidence) {
         for (const [i, a] of found.entries()) {
           const f = flags[i];
           if (a.read) setReading(a.b, a.read, 'tab');
           else {
-            a.b.dur = f ? +f.label.slice(4) : 4;
-            a.b.bare = !f;
+            a.b.dur = f ? +f.label.slice(4) : a.half ? 2 : 4;
+            a.b.bare = !f && !a.half;
             a.b.measured = true;
-            a.b.ev = f ? 'flag' : 'stem';
+            a.b.ev = f ? 'flag' : a.half ? 'open-stem' : 'stem';
           }
         }
         RhythmSymbols.finish(tab, measures, localInk);
@@ -163,9 +173,9 @@ const RhythmEngine = (() => {
     for (const a of found) {
       if (a.read) setReading(a.b, a.read, 'tab');
       else {
-        a.b.dur = 4;
+        a.b.dur = a.half ? 2 : 4;
         a.b.measured = true;
-        a.b.guessDur = true;
+        if (!a.half) a.b.guessDur = true;
       }
     }
     for (const m of measures) {

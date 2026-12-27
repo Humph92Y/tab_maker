@@ -233,6 +233,9 @@ const PdfImport = (() => {
       notes.push({ s, f: dead ? 0 : +raw, dead, paren: !!(m[1] && m[3]), harm, x: t.x + t.w / 2, xl: t.x, xr: t.x + t.w, h: t.h });
       fontHs.push(t.h);
     });
+    const outlined = !embedded && !notes.length && typeof OutlineTab !== 'undefined' &&
+      OutlineTab.detect(tab, shapes);
+    if (outlined) for (const n of outlined.notes) { notes.push(n); fontHs.push(n.h); }
     const normalH = med(fontHs);
     notes.forEach(n => n.grace = n.h < normalH * 0.82);
     // 마디줄: 타브 줄 위~아래를 거의 다 덮는 세로선 중 화살표 제외
@@ -260,14 +263,16 @@ const PdfImport = (() => {
     // 리듬을 어디서 읽을지: ① 타브 아래에 기둥·빔이 그려진 악보(Guitar Pro 등) → 타브 리듬
     // ② 아니면 바로 위 오선보가 이 기타의 오선보일 때만 오선보 리듬 (보컬 오선보 등 다른 악기면 쓰지 않음)
     if (embedded) TabNotation.read(tab, measures, texts, shapes, RhythmEngine.geometry(tab, shapes, beamThick, beamYAt));
-    const strum = !embedded && addStrumHeads(tab, shapes, texts, measures);
+    const strip = outlined && measures.length && OutlineTab.read(tab, measures, outlined,
+      RhythmEngine.geometry(tab, shapes, beamThick, beamYAt));
+    const strum = !embedded && !strip && addStrumHeads(tab, shapes, texts, measures);
     for (const m of measures) {
       if (embedded || m.beats.length) continue;
       const tokens = texts.filter(t=>t.x>m.x0 && t.x<m.x1 && t.y>tab.bottom-sp*.7 && t.y<tab.top+sp*.5);
       if (tokens.some(t=>/^\d+\.\d+$/.test(t.str))) m.rhythmWarning='소수점으로 적힌 하모닉스 위치를 읽지 못했어요.';
       else if (tokens.filter(t=>/^[a-p]$/i.test(t.str)).length>=2) m.rhythmWarning='숫자 대신 문자가 있는 타브예요. 운지와 길이를 확인하세요.';
     }
-    const local = embedded || !strum && typeof RhythmEngine !== 'undefined' &&
+    const local = embedded || strip || !strum && typeof RhythmEngine !== 'undefined' &&
       RhythmEngine.recognize(tab, stdStaff, measures, texts, shapes, beamThick, beamYAt);
     const tr = !local && (strum || findTabRhythm(tab, shapes, measures));
     if (ctx) ctx.rhythmSource = local ? measures[0]?.rhythmSource : tr ? 'tab' : stdStaff ? 'std' : 'none';
@@ -300,7 +305,7 @@ const PdfImport = (() => {
     //  오선보 리듬이 없으면 빗금 자리에 박을 만들고 길이는 간격으로 추측(확인 표시)
     const tsl = strum ? strum.heads : !PROF.tabSlashes ? [] : slashHeads(shapes, s => s.cy < tab.top - sp * 0.5 && s.cy > tab.bottom + sp * 0.5 && s.cx > tab.x0 && s.cx < tab.x1, sp * 0.75);
     measures.forEach(m => {
-      if (embedded) return; // 타브 글자와 기둥을 직접 대응한 경우
+      if (embedded || strip) return; // 타브 글자와 기둥을 직접 대응한 경우
       const xs = tsl.filter(s => s.cx > m.x0 + 1 && s.cx < m.x1 - 1);
       if (!xs.length && !m.beats.some(b => b.slash)) return;
       m.tabSlashes = xs.length;
@@ -1360,6 +1365,10 @@ const PdfImport = (() => {
       } finally { await doc.destroy(); }
     }
     if (!allM.length) throw new Error(imgPages ? 'SCANNED' : 'NO_TAB');
+    if (!allM.some(m => m.beats.length || m.rests.length)) {
+      await doc.destroy();
+      throw new Error('EMPTY_TAB');
+    }
     // 박자표 결정
     let ts = null;
     // 그림 박자표: 숫자 모양 후보 중 이 마디 내용 길이와 맞는 것 (하나로 정해질 때만). 아니면 주변 마디로 추정 + 확인 표시
@@ -1399,6 +1408,7 @@ const PdfImport = (() => {
       }
       let cap = curTs[0] * 1920 / curTs[1];
       // 못갖춘마디(첫 마디가 짧음)
+      if (m.rhythmSource === 'outline-strip' && (i || firstMark)) OutlineTab.resolve(m, cap, tk);
       let pickup = null;
       if (i === 0 && allM.length > 1) { const r = meterSample(m); if (r > 0 && r < cap && !m.rests.length) { pickup = r % 480 === 0 ? [r / 480, 4] : [r / 240, 8]; cap = r; } }
       fitMeasure(m, cap, warnings, i + 1, curTs);

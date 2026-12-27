@@ -26,8 +26,8 @@ const RhythmSymbols = (() => {
     return paths;
   }
 
-  function classify(paths) {
-    if (typeof SymbolPrototypes === 'undefined' || !paths.length) return null;
+  function sample(paths) {
+    if (!paths.length) return null;
     const pts = paths.flat();
     if (pts.length > 5000 || pts.length < 3) return null;
     const xs = pts.map((p) => p[0]),
@@ -55,6 +55,14 @@ const RhythmSymbols = (() => {
         pixels[Math.floor(j / 3) * 10 + Math.floor(i / 3)] += q % 2;
       }
     }
+    return { aspect, pixels };
+  }
+
+  function classify(paths) {
+    if (typeof SymbolPrototypes === 'undefined') return null;
+    const grid = sample(paths);
+    if (!grid) return null;
+    const { aspect, pixels } = grid;
     let best = 0.047,
       label = null;
     for (const [name, ratio, template] of SymbolPrototypes) {
@@ -289,5 +297,5 @@ const RhythmSymbols = (() => {
     return true;
   }
 
-  return { collector, classify, fromPaths, flag, finish, aligned };
+  return { collector, sample, classify, fromPaths, flag, finish, aligned };
 })();

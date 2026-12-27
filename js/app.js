@@ -1042,7 +1042,8 @@ $('pdfInput').onchange = async e => {
       status('이미지 인식 실패', true);
       return;
     }
-    const msg = ['SCANNED','NO_TAB'].includes(err?.message) ? '6줄 타브를 찾지 못했어요. 스캔 PDF는 코드와 빗금이 있는 타브만 시험 지원해요. 원본에서 PDF로 내보낸 파일을 사용해 보세요.' : '이 PDF를 읽지 못했어요. (' + err?.message + ')';
+    const msg = err?.message === 'EMPTY_TAB' ? '타브 줄은 찾았지만 음표와 쉼표를 읽지 못했어요. 원본 PDF의 프렛 표기를 확인해 주세요.' :
+      ['SCANNED','NO_TAB'].includes(err?.message) ? '6줄 타브를 찾지 못했어요. 스캔 PDF는 코드와 빗금이 있는 타브만 시험 지원해요. 원본에서 PDF로 내보낸 파일을 사용해 보세요.' : '이 PDF를 읽지 못했어요. (' + err?.message + ')';
     alert(msg); status('PDF 인식 실패', true);
   } finally { busy.classList.add('hidden'); }
 };
