@@ -27,6 +27,13 @@ const PdfImport = (() => {
     akbonara: { name: 'akbonara', label: '악보나라', vectorTimeSig: false, tabSlashes: false, tempoGlyph: false, gappyTabLines: false },
   };
   let PROF = PROFILES.generic;
+  // The publisher is independent of the engraving software. Never infer it
+  // from the piece, author, file name, or an unrelated Guitar Pro signature.
+  function detectPublisher(info, texts = []) {
+    const metadata = [info?.Creator, info?.Producer, info?.Author, info?.Subject, info?.Title];
+    const marker = /악보\s*바다|\bakbo\s*bada\b/i;
+    return metadata.some(s=>marker.test(s||'')) || marker.test(texts.map(t=>t.str).join(' ')) ? 'akbobada' : null;
+  }
   // PDF 정보(Creator/Producer)로 출처 추정. 확실하지 않으면 generic (출처 전용 규칙 끔)
   function detectSource(info) {
     const s = info ? [info.Creator, info.Producer, info.Title].filter(Boolean).join(' ') : '';
@@ -122,6 +129,9 @@ const PdfImport = (() => {
       else if (fn === O.paintImageXObject || fn === O.paintInlineImageXObject || fn === O.paintImageMaskXObject) images++;
     }
     shapes.forEach(s => { s.w = s.x1 - s.x0; s.h = s.y1 - s.y0; s.cx = (s.x0 + s.x1) / 2; s.cy = (s.y0 + s.y1) / 2; });
+    const musicFonts = new Set([...new Set(texts.map(t=>t.font))].filter(f =>
+      page.commonObjs?.has?.(f) && /Emmentaler/i.test(page.commonObjs.get(f)?.name || '')));
+    for (const t of texts) if (musicFonts.has(t.font)) t.musicFont = 'Emmentaler';
     return { texts, shapes, images };
   }
 
@@ -225,11 +235,41 @@ const PdfImport = (() => {
     // 리듬을 어디서 읽을지: ① 타브 아래에 기둥·빔이 그려진 악보(Guitar Pro 등) → 타브 리듬
     // ② 아니면 바로 위 오선보가 이 기타의 오선보일 때만 오선보 리듬 (보컬 오선보 등 다른 악기면 쓰지 않음)
     const strum = addStrumHeads(tab, shapes, texts, measures);
-    const tr = strum || findTabRhythm(tab, shapes, measures);
-    if (ctx) ctx.rhythmSource = tr ? 'tab' : stdStaff ? 'std' : 'none';
-    if (tr) readTabRhythm(measures, tab, tr, texts, shapes, bx);
+    for (const m of measures) {
+      if (m.beats.length) continue;
+      const tokens = texts.filter(t=>t.x>m.x0 && t.x<m.x1 && t.y>tab.bottom-sp*.7 && t.y<tab.top+sp*.5);
+      if (tokens.some(t=>/^\d+\.\d+$/.test(t.str))) m.rhythmWarning='소수점으로 적힌 하모닉스 위치를 읽지 못했어요.';
+      else if (tokens.filter(t=>/^[a-p]$/i.test(t.str)).length>=2) m.rhythmWarning='숫자 대신 문자가 있는 타브예요. 운지와 길이를 확인하세요.';
+    }
+    const local = !strum && typeof RhythmEngine !== 'undefined' &&
+      RhythmEngine.recognize(tab, stdStaff, measures, texts, shapes, beamThick, beamYAt);
+    const tr = !local && (strum || findTabRhythm(tab, shapes, measures));
+    if (ctx) ctx.rhythmSource = local ? measures[0].rhythmSource : tr ? 'tab' : stdStaff ? 'std' : 'none';
+    if (local) {
+      if (DBG) for (const m of measures) for (const b of m.beats) {
+        const r = b.beamReading;
+        DBG.push({page:CUR_PAGE,method:m.rhythmSource,x:b.x,dur:b.dur,levels:r?.count,model:r?.ml});
+      }
+    }
+    else if (tr) {
+      if (ctx?.collectBeams && typeof RhythmEngine !== 'undefined')
+        tr.capture=RhythmEngine.geometry(tab,shapes,beamThick,beamYAt);
+      readTabRhythm(measures, tab, tr, texts, shapes, bx);
+    }
     else if (stdStaff && stdMatchesTab(measures, stdStaff, texts, shapes)) readRhythm(measures, stdStaff, texts, shapes, bx, tab, ctx && ctx.ceil);
     else if (stdStaff && ctx) ctx.rhythmSource = 'other-staff';
+    // Preserve the conventional readers' decisions. When recording is enabled,
+    // capture the same normalized evidence for their attached beams too.
+    if (ctx?.collectBeams && !local && !tr && typeof RhythmEngine !== 'undefined' &&
+        ctx.rhythmSource === 'std') {
+      const g=RhythmEngine.geometry(stdStaff,shapes,beamThick,beamYAt);
+      for (const m of measures) for (const b of m.beats) {
+        if (!b.stem || b.grace || b.tremolo || b.slash || !b.notes.length) continue;
+        // Avoid sampling a ledger line at the head end of the stem.
+        const dir=Math.sign(b.stem.cx-b.x);
+        if (dir) b.beamReading=g.read(b.stem,dir);
+      }
+    }
     // 타브 안의 리듬 빗금(/) 개수: 오선보에서 찾은 빗금과 맞는지 확인용.
     //  오선보 리듬이 없으면 빗금 자리에 박을 만들고 길이는 간격으로 추측(확인 표시)
     const tsl = strum ? strum.heads : !PROF.tabSlashes ? [] : slashHeads(shapes, s => s.cy < tab.top - sp * 0.5 && s.cy > tab.bottom + sp * 0.5 && s.cx > tab.x0 && s.cx < tab.x1, sp * 0.75);
@@ -374,6 +414,9 @@ const PdfImport = (() => {
       else {
         // 이 기둥 아랫끝에 실제로 붙은 빔만 셈 (높이별로 1개씩)
         const lv = []; beams.forEach(b => { if (owner(b).indexOf(v) < 0) return; const y = b.cy; if (!lv.some(q => Math.abs(q - y) < b.h * 0.8)) lv.push(y); });
+        // A partial beam between adjacent stems belongs to one of them.
+        // Use the dot-aware owner above for both counting and sampling.
+        if (tr.capture) bt.beamReading=tr.capture.read(v,-1,b=>owner(b).includes(v));
         let flags = lv.length;
         if (!flags) { const fg = glyphs.find(t => SMUFL_FLAG[gcode(t)] && Math.abs(t.x - v.cx) < 2.5 && Math.abs(t.y - yb) < sp * 3); if (fg) flags = SMUFL_FLAG[gcode(fg)]; }
         if (!flags) { const fs = shapes.filter(s => s.kind === 'F' && s.curve && s.x0 > v.cx - 1 && s.x0 < v.cx + 1.5 && s.w > sp * 0.4 && s.w < sp * 1.6 && s.h > sp * 0.8 && Math.abs(s.y0 - yb) < sp * 0.6); if (fs.length) flags = fs.reduce((a, s) => Math.max(a, s.h > sp * 2.6 ? 3 : s.h > sp * 1.8 ? 2 : 1), 0); }
@@ -1026,6 +1069,7 @@ const PdfImport = (() => {
   const tickName = t => { const q = t / 480; return (Math.round(q * 100) / 100) + '박'; };
   function fitMeasure(m, cap, warnings, label) {
     const why = m.why = [];
+    if (m.rhythmWarning) { why.push(m.rhythmWarning); m.guessed = true; }
     if (m.beats.some(b => b.tremolo)) {
       why.push('기둥을 가로지르는 트레몰로 빗금이 있어요. 기본 길이와 반복 주법을 확인하세요.');
       m.guessed = true;
@@ -1095,18 +1139,31 @@ const PdfImport = (() => {
     }
   }
 
+  const rawSum = m => m.beats.reduce((a, b) => a + tk(b), 0) + m.rests.filter(r => !m.beats.some(b => Math.abs(b.x - r.x) < 3)).reduce((a, r) => a + rtk(r), 0);
+  // Never bootstrap a meter from a row of missing stems or ambiguous durations.
+  // A printed signature is still authoritative, including uncommon signatures.
+  const meterSample = m => {
+    const n = rawSum(m);
+    if (!n || n % 240 !== 0 || n > 16*480 || m.rhythmWarning ||
+        m.beats.some(b => !b.grace && (!b.dur || b.guessDur)) ||
+        (m.beats.length > 1 && m.beats.some(b=>b.ev==='no-stem'))) return 0;
+    return n;
+  };
+
   // ---------- 메인 ----------
   async function importPdf(pdfjsLib, data, onProgress, opts) {
     DBG = opts && opts.debug ? [] : null;
     const doc = await pdfjsLib.getDocument({ data, isEvalSupported: false }).promise;
     let info = null; try { info = (await doc.getMetadata()).info; } catch (e) { info = null; }
     setProfile(opts && opts.profile || detectSource(info));
+    let publisher = detectPublisher(info);
     let imgPages = 0;
     const sysList = []; const meta = { title: '', artist: '', bpm: 100, tuning: 'standard' };
     for (let p = 1; p <= doc.numPages; p++) {
       if (onProgress) onProgress(p, doc.numPages);
       const page = await doc.getPage(p); CUR_PAGE = p;
       const { texts, shapes, images } = await readPage(pdfjsLib, page);
+      if (!publisher) publisher = detectPublisher(null,texts);
       // 글자·선 없이 그림만 있는 쪽 = 스캔/사진 PDF로 추정
       if (images && shapes.length < 20 && texts.length < 5) imgPages++;
       const staves = findStaves(shapes);
@@ -1145,7 +1202,7 @@ const PdfImport = (() => {
         const std = staves.filter(s => s.type === 'std' && s.bottom > tab.top && s.bottom - tab.top < tab.sp * 20 && s.x0 < tab.x0 + 30 && s.x1 > tab.x1 - 30).sort((a, b) => a.bottom - b.bottom)[0];
         // 오선보 바로 위 다른 오선(보컬 등)의 아래줄 높이
         const above = std && staves.filter(s => s !== std && s.type === 'std' && s.bottom > std.top + 1).sort((a, b) => a.bottom - b.bottom)[0];
-        const ms = parseSystem(tab, std, texts, shapes, { ceil: above ? above.bottom : null });
+        const ms = parseSystem(tab, std, texts, shapes, { ceil: above ? above.bottom : null, collectBeams:opts?.collectBeams });
         ms.forEach(m => { m.page = p; m.sysTop = std ? std.top : tab.top; m.sysBot = tab.bottom; });
         // 섹션 이름
         const secs = texts.filter(t => /^(intro|verse|chorus|bridge|solo|outro|pre-?chorus|interlude|break|ending|riff\s*\w*|[A-Z])$/i.test(t.str) && t.y > (std ? std.top : tab.top) + tab.sp * 2 && t.y < (std ? std.top : tab.top) + tab.sp * 9);
@@ -1167,12 +1224,11 @@ const PdfImport = (() => {
     if (!allM.length && imgPages === doc.numPages && opts?.readScans) {
       try {
         const song = await opts.readScans(doc, onProgress);
-        return { song, pages:doc.numPages, source:'strum-scan' };
+        return { song, pages:doc.numPages, source:'strum-scan', publisher };
       } finally { await doc.destroy(); }
     }
     if (!allM.length) throw new Error(imgPages ? 'SCANNED' : 'NO_TAB');
     // 박자표 결정
-    const rawSum = m => m.beats.reduce((a, b) => a + tk(b), 0) + m.rests.filter(r => !m.beats.some(b => Math.abs(b.x - r.x) < 3)).reduce((a, r) => a + rtk(r), 0);
     let ts = null;
     // 그림 박자표: 숫자 모양 후보 중 이 마디 내용 길이와 맞는 것 (하나로 정해질 때만). 아니면 주변 마디로 추정 + 확인 표시
     allM.forEach(m => {
@@ -1191,12 +1247,13 @@ const PdfImport = (() => {
       }
     });
     const firstMark = allM.find(m => Array.isArray(m.tsMark));
-    const sums = allM.map(rawSum).filter(x => x > 0 && x % 240 === 0);
+    const sums = allM.map(meterSample).filter(Boolean);
     const counts = {}; sums.forEach(x => counts[x] = (counts[x] || 0) + 1);
     const modeSum = +Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0] || 1920;
     ts = firstMark ? firstMark.tsMark : (modeSum % 480 === 0 ? [modeSum / 480, 4] : [modeSum / 240, 8]);
     song.ts = ts;
     const warnings = [];
+    const beamSamples = opts?.collectBeams ? [] : undefined;
     let curTs = ts, prevNotes = null;
     song.measures = [];
     allM.forEach((m, i) => {
@@ -1204,14 +1261,14 @@ const PdfImport = (() => {
       else if (m.tsMark === 'unknown' || (i === 0 && !firstMark)) {
         // 그림으로 된 박자표: 다음 박자표 전까지 몇 마디의 박자 합 중 가장 흔한 값
         const win = [m]; for (let k = i + 1; k < allM.length && k < i + 6 && !allM[k].tsMark; k++) win.push(allM[k]);
-        const cnt = {}; win.map(rawSum).filter(x => x > 0 && x % 240 === 0).forEach(x => cnt[x] = (cnt[x] || 0) + 1);
+        const cnt = {}; win.map(meterSample).filter(Boolean).forEach(x => cnt[x] = (cnt[x] || 0) + 1);
         const best = +Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a] || b - a)[0];
         if (best) curTs = best % 480 === 0 ? [best / 480, 4] : [best / 240, 8];
       }
       let cap = curTs[0] * 1920 / curTs[1];
       // 못갖춘마디(첫 마디가 짧음)
       let pickup = null;
-      if (i === 0 && allM.length > 1) { const r = rawSum(m); if (r > 0 && r < cap && r % 240 === 0 && !m.rests.length) { pickup = r % 480 === 0 ? [r / 480, 4] : [r / 240, 8]; cap = r; } }
+      if (i === 0 && allM.length > 1) { const r = meterSample(m); if (r > 0 && r < cap && !m.rests.length) { pickup = r % 480 === 0 ? [r / 480, 4] : [r / 240, 8]; cap = r; } }
       fitMeasure(m, cap, warnings, i + 1);
       if (m.tsWhy) { m.why.push(m.tsWhy); m.guessed = true; }
       // 오선보 빗금 수와 타브 빗금 수가 다르면 확인 필요
@@ -1227,6 +1284,9 @@ const PdfImport = (() => {
         // dm = 원본에서 읽은 길이 → 편집기의 자동 리듬 맞춤이 몰래 바꾸지 않음
         if (it.rest) { const b = newBeat(it.rest.dur); b.dot = it.rest.dot === 2 ? 2 : !!it.rest.dot; if (!m.spaced) b.dm = true; nm.beats.push(b); return; }
         const src = it.b; const b = newBeat(src.dur || 8); b.dot = src.dot === 2 ? 2 : !!src.dot; b.trip = !!src.trip && !src.quint; if (src.grace) b.grace = true;
+        if (beamSamples && src.beamReading?.ink && m.rhythmSource !== 'voices' && !m.spaced) {
+          beamSamples.push({ mi:i, bi:nm.beats.length, profile:src.beamReading.ink.map(x=>Math.round(x*1000)/1000) });
+        }
         if (src.quint) b.quint = true;
         if (!src.grace && src.measured && !src.guessDur && !m.spaced) b.dm = true;
         if (src.srcPick) b.pick = src.srcPick; // 원본에 적힌 피킹 기호(⊓ V)
@@ -1246,6 +1306,7 @@ const PdfImport = (() => {
         }
         src.notes.forEach(n => {
           const nn = newNote(n.s, n.f);
+          if (n.holdTicks) nn.holdTicks = n.holdTicks;
           if (n.dead) nn.dead = true; if (n.harm) nn.harm = true;
           if (n.slide) nn.slide = n.slide; if (n.hp) nn.hp = true; if (n.bend) nn.bend = { a: n.bend.a, ...(n.bend.r ? { r: true } : {}) };
           if (n.pm) nn.pm = true; if (n.lr) nn.lr = true;
@@ -1271,11 +1332,11 @@ const PdfImport = (() => {
         page:m.page, left:m.x0, right:m.x1, top:m.sysTop, bottom:m.sysBot
       }]))
     } : undefined;
-    return { song, warnings, original, source: PROF.name, systems: sysList.length, pages: doc.numPages, noStd: sysList.filter(s => !s.hasStd).length, debug: DBG || undefined };
+    return { song, warnings, original, beamSamples, publisher, source: PROF.name, systems: sysList.length, pages: doc.numPages, noStd: sysList.filter(s => !s.hasStd).length, debug: DBG || undefined };
   }
 
   // _test: 자동 테스트용 내부 함수 (앱에서는 쓰지 않음)
-  return { importPdf, detectSource, registerClassifier, PROFILES, _test: { setProfile, symbolFeatures, classify, readPage, findStaves, parseSystem, readRhythm, fitMeasure, quantizeBySpacing, restShape, flagCount, isDigit3, fillRatio, findTabRhythm, readTabRhythm, slashHeads, vecTimeSig, tempoUnit } };
+  return { importPdf, detectSource, detectPublisher, registerClassifier, PROFILES, _test: { setProfile, meterSample, symbolFeatures, classify, readPage, findStaves, parseSystem, readRhythm, fitMeasure, quantizeBySpacing, restShape, flagCount, isDigit3, fillRatio, findTabRhythm, readTabRhythm, slashHeads, vecTimeSig, tempoUnit } };
 })();
 
 if (typeof module !== 'undefined') module.exports = PdfImport;

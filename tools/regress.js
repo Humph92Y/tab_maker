@@ -38,15 +38,20 @@ async function main() {
     const cr = { dir, docs: [] };
     console.log(`\n=== ${path.relative(ROOT, dir) || dir} (${docs.length}개 악보) ===`);
     // 출처별 합계
-    const bySrc = {};
+    const bySrc = Object.create(null), byPublisher = Object.create(null);
+    function addDoc(groups,key,d) {
+      const s = groups[key] ??= { docs: 0, sums: {}, verified: 0, exact: 0 };
+      s.docs++; s.verified += d.verified; s.exact += d.exact;
+      if (d.sums) Object.entries(d.sums).forEach(([k,v]) => s.sums[k] = (s.sums[k] || 0) + v);
+    }
     for (const doc of docs) {
       const d = await E.evaluateDoc(doc.gt, doc.pdf);
       const b = base.docs[d.id], cmp = E.compare(d, b), m = E.metrics(d), bm = b ? b.metrics : {};
       const unsupported = d.expect === 'unsupported';
       const bad = !unsupported && (cmp.newlyFail.length || cmp.regressed.length || cmp.metaNew.length);
       if (bad) regressions++;
-      const s = bySrc[d.source] = bySrc[d.source] || { docs: 0, sums: {}, verified: 0, exact: 0 };
-      s.docs++; s.verified += d.verified; s.exact += d.exact; if (d.sums) Object.entries(d.sums).forEach(([k, v]) => s.sums[k] = (s.sums[k] || 0) + v);
+      addDoc(bySrc,d.source,d);
+      if (d.publisher) addDoc(byPublisher,d.publisher,d);
       const tag = d.error ? `오류: ${d.error}` : `마디 ${d.measures}개, ⚠ ${d.checkCount}개`;
       console.log(`\n▶ ${d.id}  [${d.source}${d.detected && d.detected !== d.source ? ' / 감지: ' + d.detected : ''}]${unsupported ? ' (아직 지원 안 함)' : ''}  ${tag}`);
       if (d.verified) {
@@ -63,14 +68,19 @@ async function main() {
       if (cmp.regressed.length || cmp.newlyFail.length || cmp.metaNew.length) console.log(`   ❌ 나빠짐: ${[...cmp.regressed, ...(cmp.newlyFail.length ? ['전에 맞던 마디 ' + cmp.newlyFail.join(',')] : []), ...cmp.metaNew].join(' / ')}`);
       cmp.newlyFail.forEach(n => console.log(`      ${n}마디: ${(d.diffs[n] || []).join('; ')}`));
       if (flag('--verbose')) d.failList.forEach(n => console.log(`      ${n}마디: ${(d.diffs[n] || []).join('; ')}`));
-      cr.docs.push({ id: d.id, source: d.source, detected: d.detected, error: d.error, metrics: m, verified: d.verified, exact: d.exact, failList: d.failList, silentWrong: d.silentWrong, metaFail: d.metaFail, compare: cmp, checkCount: d.checkCount });
+      cr.docs.push({ id: d.id, source: d.source, detected: d.detected, publisher:d.publisher, error: d.error, metrics: m, verified: d.verified, exact: d.exact, failList: d.failList, silentWrong: d.silentWrong, metaFail: d.metaFail, compare: cmp, checkCount: d.checkCount });
       next.docs[d.id] = E.baselineEntry(d);
     }
     console.log('\n--- 출처별 합계 ---');
-    Object.entries(bySrc).forEach(([src, s]) => {
+    const printGroup = ([src,s]) => {
       const m = E.metrics({ sums: s.sums, exact: s.exact, verified: s.verified });
       console.log(`${src.padEnd(10)} 악보 ${s.docs}  마디 ${s.exact}/${s.verified}  쉼표 P ${pct(m.restP)} R ${pct(m.restR)}  시작점 P ${pct(m.onsetP)} R ${pct(m.onsetR)}  길이 ${pct(m.durAcc)}`);
-    });
+    };
+    Object.entries(bySrc).forEach(printGroup);
+    if (Object.keys(byPublisher).length) {
+      console.log('\n--- 판매처별 합계 (제작 프로그램과 별도) ---');
+      Object.entries(byPublisher).forEach(printGroup);
+    }
     report.corpora.push(cr);
     if (flag('--update')) {
       if (regressions && !flag('--force')) console.log('\n나빠진 것이 있어 기준을 저장하지 않았어요 (--force 로 강제)');

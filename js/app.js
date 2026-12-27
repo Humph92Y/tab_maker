@@ -1004,7 +1004,7 @@ $('pdfInput').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   const busy = $('busy'), bt = $('busyText');
   const image = /^image\//.test(f.type) || /\.(png|jpe?g|webp)$/i.test(f.name);
-  busy.classList.remove('hidden'); bt.textContent = image ? '코드와 스트로크 읽는 중...' : 'PDF 읽는 중...';
+  busy.classList.remove('hidden'); bt.textContent = image ? '타브와 박자 읽는 중...' : 'PDF 읽는 중...';
   try {
     let r, copy;
     if (image) r = {song:await StrumImage.importImage(f), source:'strum-image'};
@@ -1013,20 +1013,20 @@ $('pdfInput').onchange = async e => {
       if (window.pdfjsLib.GlobalWorkerOptions) window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
       const buf = new Uint8Array(await f.arrayBuffer());
       copy = OmrLog.isOn() ? buf.slice() : null;
-      r = await PdfImport.importPdf(window.pdfjsLib, buf, (p, n) => { bt.textContent = `악보 인식 중... (${p} / ${n} 페이지)`; }, { preview:true, readScans:StrumImage.readScans });
+      r = await PdfImport.importPdf(window.pdfjsLib, buf, (p, n) => { bt.textContent = `악보 인식 중... (${p} / ${n} 페이지)`; }, { preview:true, readScans:StrumImage.readScans, collectBeams:!!copy });
     }
     originalPdf?.doc.destroy().catch(() => {});
     originalPdf = r.original;
     snapshot();
     song = fixSong(r.song); sel = { mi: 0, bi: 0, s: 0 };
-    if (copy) { await OmrLog.recordImport(song, copy, { source: r.source, pages: r.pages }); syncOmrLog(); }
+    if (copy) { await OmrLog.recordImport(song, copy, { source:r.source, publisher:r.publisher, pages:r.pages, beamSamples:r.beamSamples }); syncOmrLog(); }
     changed(true);
     if (image || r.source === 'strum-scan') {
       const beats = song.measures.flatMap(m => m.beats);
       const count = beats.filter(b => b.slash).length;
-      const summary = `이미지 인식 시험판 · 코드 ${beats.length-count}개, 빗금 ${count}개, ${song.measures.length}마디`;
+      const summary = count ? `이미지 인식 시험판 · 코드 ${beats.length-count}개, 빗금 ${count}개, ${song.measures.length}마디` : `단선율 인식 시험판 · ${beats.length}개 타격, ${song.measures.length}마디`;
       status(summary);
-      alert(summary + '\n\n표준 튜닝, 4/4, 100 BPM으로 열었어요. 코드 이름은 운지로 추정해요.\n한 자리 프렛과 기둥·빔이 있는 스트로크용이에요. 두 자리 프렛, 쉼표, 점음표 등은 누락될 수 있어요. 원본과 비교해 주세요.\n\n되돌리기 Ctrl+Z');
+      alert(summary + '\n\n표준 튜닝, 4/4, 100 BPM으로 열었어요.\n' + (count ? '코드 이름은 운지로 추정해요.' : '오선과 타브가 같은 연주인지 확인하세요.') + '\n두 자리 프렛, 쉼표, 점음표, 화음, 긴 음이 누락되거나 잘못 읽힐 수 있어요. 원본과 비교해 주세요.\n\n되돌리기 Ctrl+Z');
       return;
     }
     const chk = song.measures.filter(m => m.check).length;
@@ -1035,7 +1035,7 @@ $('pdfInput').onchange = async e => {
   } catch (err) {
     console.error(err);
     if (image || err.message === 'NO_STRUM') {
-      alert(err.message === 'IMAGE_SIZE' ? '이미지가 너무 커요. 타브 부분만 잘라서 넣어 주세요.' : '코드 운지와 빗금을 함께 찾지 못했어요. 6줄 타브와 그 아래 리듬이 수평으로 선명하게 보이는 이미지를 넣어 주세요.');
+      alert(err.message === 'IMAGE_SIZE' ? '이미지가 너무 커요. 타브 부분만 잘라서 넣어 주세요.' : '타브의 박자를 확인하지 못했어요. 같은 연주의 오선과 6줄 타브 또는 코드와 리듬 빗금이 수평으로 보이는 이미지를 넣어 주세요.');
       status('이미지 인식 실패', true);
       return;
     }
@@ -1047,7 +1047,7 @@ $('pdfInput').onchange = async e => {
 // ---------- PDF 인식 수정 기록 (켰을 때만, 이 기기에만) ----------
 function syncOmrLog() { $('omrLogOn').checked = OmrLog.isOn(); $('omrLogCount').textContent = OmrLog.count() ? `저장된 기록 ${OmrLog.count()}개` : '저장된 기록 없음'; }
 $('omrLogOn').onchange = e => {
-  if (e.target.checked && !confirm('PDF로 불러온 악보를 고치면, 처음 인식 결과와 고친 결과를 이 기기에만 저장해요.\n\n· 인터넷으로 보내지 않아요\n· 곡 제목·파일 이름은 저장하지 않아요\n· [수정 기록 내보내기]로 만든 파일을 직접 전달할 때만 밖으로 나가요\n· 앱이 이 기록으로 스스로 배우지는 않아요 (인식 개선 시험 자료로 쓰여요)\n\n켤까요?')) { e.target.checked = false; return; }
+  if (e.target.checked && !confirm('PDF를 불러올 때 인식 결과와 식별한 판매처, 빔 모양을 나타내는 숫자를 이 기기에 저장해요. 내보낼 때 수정한 내용과 비교해요.\n\n· 인터넷으로 보내지 않아요\n· 곡 제목·파일 이름은 저장하지 않아요\n· [수정 기록 내보내기]로 만든 파일을 직접 전달할 때만 밖으로 나가요\n· 앱이 이 기록으로 스스로 배우지는 않아요 (인식 개선 시험 자료로 쓰여요)\n\n켤까요?')) { e.target.checked = false; return; }
   OmrLog.setOn(e.target.checked); syncOmrLog();
   status(e.target.checked ? '이제부터 PDF를 불러오면 수정 기록을 남겨요 (이 기기에만)' : '수정 기록을 껐어요. 이미 저장된 기록은 [기록 지우기]로 지울 수 있어요');
 };

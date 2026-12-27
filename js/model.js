@@ -187,7 +187,7 @@ function rhythmCandidates(song, mi) {
 }
 // 마디 문제: 'over' 넘침, 'under' 모자람, 'check' PDF 확인 필요, null 정상
 function measureProblem(song, mi) {
-  const m = song.measures[mi]; if (!m || !m.beats.length) return null;
+  const m = song.measures[mi]; if (!m || !m.beats.length) return m?.check ? 'check' : null;
   const cap = measureCapacity(measureTs(song, mi)), fill = measureFill(m);
   if (fill > cap) return 'over';
   if (fill < cap && !m.okUnder && mi < song.measures.length - 1) return 'under';

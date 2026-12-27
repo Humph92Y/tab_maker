@@ -31,7 +31,8 @@ function engine() {
   if (ctx) return ctx;
   ctx = { console, Math, JSON, Set, Map, module: {}, require };
   vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync(path.join(ENGINE_ROOT, 'js/model.js'), 'utf8') + ';\n' + fs.readFileSync(path.join(ENGINE_ROOT, 'js/pdfimport.js'), 'utf8') + ';this.P = PdfImport;', ctx);
+  const modules = ['model','beam-model','rhythm-engine','pdfimport'].map(name=>path.join(ENGINE_ROOT,'js',name+'.js'));
+  vm.runInContext(modules.filter(f=>fs.existsSync(f)).map(f=>fs.readFileSync(f,'utf8')).join(';\n')+';this.P = PdfImport;', ctx);
   pdfjs = require(path.join(ROOT, 'lib/pdf.min.js'));
   pdfjs.GlobalWorkerOptions.workerSrc = path.join(ROOT, 'lib/pdf.worker.min.js');
   return ctx;
@@ -134,6 +135,7 @@ async function evaluateDoc(gt, pdfPath, opts) {
     return out;
   }
   out.detected = res.source;
+  out.publisher = gt.publisher || res.publisher || null;
   const song = res.song, pms = songEvents(song);
   out.measures = pms.length; out.checkCount = pms.filter(m => m.check).length;
   const S = { gtRest: 0, pRest: 0, restTP: 0, gtOn: 0, pOn: 0, onTP: 0, gtEv: 0, durOk: 0, notesN: 0, notesOk: 0, typeN: 0, typeOk: 0, techN: 0, techOk: 0 };
