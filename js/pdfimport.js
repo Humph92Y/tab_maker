@@ -80,6 +80,8 @@ const PdfImport = (() => {
     });
     const ops = await page.getOperatorList();
     const O = pdfjsLib.OPS;
+    const reader = typeof RhythmSymbols !== 'undefined' && RhythmSymbols.collector(page, O);
+    if (reader) texts.symbols = reader.symbols;
     let images = 0; // 그림(사진·스캔) 개수
     let ctm = [1, 0, 0, 1, 0, 0], lw = 1; const st = []; const shapes = []; let pend = null;
     const tp = (x, y) => [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]];
@@ -96,6 +98,7 @@ const PdfImport = (() => {
     const paintOps = new Set([O.stroke, O.closeStroke, O.fill, O.eoFill, O.fillStroke, O.eoFillStroke, O.closeFillStroke, O.closeEOFillStroke]);
     for (let i = 0; i < ops.fnArray.length; i++) {
       const fn = ops.fnArray[i], a = ops.argsArray[i];
+      if (reader) reader.op(fn, a, ctm);
       if (fn === O.save) st.push([ctm, lw]);
       else if (fn === O.restore) { const s = st.pop(); if (s) [ctm, lw] = s; }
       else if (fn === O.transform) ctm = mul(ctm, a);
@@ -122,7 +125,7 @@ const PdfImport = (() => {
           const all = s.ext ? s.concat(s.ext) : s;
           const xs = all.map(p => p[0]), ys = all.map(p => p[1]), ey = s.map(p => p[1]);
           // eh = 끝점들만의 높이 (붙임줄처럼 한쪽으로 휜 곡선은 eh 가 거의 0)
-          shapes.push({ kind, x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys), eh: Math.max(...ey) - Math.min(...ey), n: s.length, curve: !!s.curve, pts: s, poly: s.seq || s, lw: lw * Math.hypot(ctm[0], ctm[1]) });
+          shapes.push({ kind, paint:i, x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys), eh: Math.max(...ey) - Math.min(...ey), n: s.length, curve: !!s.curve, pts: s, poly: s.seq || s, lw: lw * Math.hypot(ctm[0], ctm[1]) });
         }
         pend = null;
       } else if (fn === O.endPath) pend = null;
@@ -215,6 +218,7 @@ const PdfImport = (() => {
     const fontHs = [];
     const notes = [];
     texts.forEach(t => {
+      if (t.musicFont && texts.symbols?.length) return;
       if (embedded && t.h > 1.45*sp && /^[36]$/.test(t.str)) return;
       const m = t.str.match(/^(\(?)(\d{1,2}|[Xx×])(\)?)$/) || t.str.match(/^<(\d{1,2})>$/);
       if (!m) return;
@@ -316,6 +320,9 @@ const PdfImport = (() => {
     measures.forEach((m, k) => {
       if (m.beats.length && !m.rests.length && m.beats.every(b => !b.dur && !b.grace)) {
         m.counts = countGrid(m, tab, texts);
+        // Distinguish music engraving from manually spaced digit grids.
+        m.printedGrid = texts.some(t => t.musicFont && t.x >= tab.x0 &&
+          t.x < m.beats[0].x && t.y > tab.bottom && t.y < tab.top);
       }
       if (!m.beats.length && !m.rests.length && m.x1 - m.x0 < tab.sp * 6) { const nx = measures[k + 1]; if (nx && m.tsMark && !nx.tsMark) nx.tsMark = m.tsMark; if (nx && m.sysFirst) nx.sysFirst = true; return; }
       out.push(m);
@@ -1113,6 +1120,7 @@ const PdfImport = (() => {
   // (3) 모양이 애매한 쉼표(4분/16분 후보) 중 박자 합에 맞는 쪽 고르기 뿐이고, 모두 이유를 기록한다.
   const tickName = t => { const q = t / 480; return (Math.round(q * 100) / 100) + '박'; };
   function fitMeasure(m, cap, warnings, label, meter) {
+    if (typeof RhythmDecoder !== 'undefined') RhythmDecoder.resolve(m, cap);
     if (m.rhythmSource === 'embedded-tab') TabNotation.resolve(m, cap, meter, tk, rtk);
     const why = m.why = [];
     if (m.cue) { why.push('괄호 안의 별도 연주를 제외하고 아래 성부를 읽었어요. 원본과 비교하세요.'); m.guessed=true; }
@@ -1154,7 +1162,7 @@ const PdfImport = (() => {
           !b.trip && !b.quint && !b.tremolo && !b.tieFromPrev);
       const counts = plain && cap === 1920 && m.counts;
       const ticks = counts || (plain && typeof TabSpacing !== 'undefined' &&
-        TabSpacing.predict(items.map((it,i) => (items[i+1]?.x ?? m.x1) - it.x), cap));
+        TabSpacing.predict(items.map((it,i) => (items[i+1]?.x ?? m.x1) - it.x), cap, m.printedGrid));
       if (ticks) {
         items.forEach(({b},i) => {
           const [d,dot] = T2D[ticks[i]];
@@ -1212,10 +1220,38 @@ const PdfImport = (() => {
     return n;
   };
 
+  // Recognition needs PDF paths, but disabling font faces for display hides
+  // unembedded text (for example, standard Helvetica fret digits). Reopen
+  // lazily with normal browser fonts when the first source preview is requested.
+  function previewDocument(pdf, doc) {
+    let view = null, closed = false;
+    async function open() {
+      const data = await doc.getData();
+      await doc.destroy();
+      if (closed) return null;
+      return pdf.getDocument({ data, isEvalSupported: false }).promise;
+    }
+    return {
+      async getPage(n) {
+        if (closed) throw new Error('PDF closed');
+        view ||= open();
+        const source = await view;
+        if (closed || !source) throw new Error('PDF closed');
+        return source.getPage(n);
+      },
+      async destroy() {
+        if (closed) return;
+        closed = true;
+        const source = view ? await view : doc;
+        if (source) await source.destroy();
+      }
+    };
+  }
+
   // ---------- 메인 ----------
   async function importPdf(pdfjsLib, data, onProgress, opts) {
     DBG = opts && opts.debug ? [] : null;
-    const doc = await pdfjsLib.getDocument({ data, isEvalSupported: false }).promise;
+    const doc = await pdfjsLib.getDocument({ data, isEvalSupported: false, disableFontFace: true }).promise;
     let info = null; try { info = (await doc.getMetadata()).info; } catch (e) { info = null; }
     setProfile(opts && opts.profile || detectSource(info));
     let publisher = detectPublisher(info);
@@ -1427,7 +1463,7 @@ const PdfImport = (() => {
     })));
     // 비교용 좌표와 PDF 문서는 악보 객체, 자동 저장, 수정 기록에 넣지 않는다.
     const original = opts?.preview ? {
-      doc,
+      doc: previewDocument(pdfjsLib, doc),
       regions: new Map(allM.map((m, i) => [song.measures[i].id, {
         page:m.page, left:m.x0, right:m.x1, top:m.sysTop, bottom:m.sysBot
       }]))
@@ -1436,7 +1472,7 @@ const PdfImport = (() => {
   }
 
   // _test: 자동 테스트용 내부 함수 (앱에서는 쓰지 않음)
-  return { importPdf, detectSource, detectPublisher, registerClassifier, PROFILES, _test: { setProfile, meterSample, symbolFeatures, classify, readPage, findStaves, parseSystem, readRhythm, fitMeasure, quantizeBySpacing, restShape, flagCount, isDigit3, fillRatio, findTabRhythm, readTabRhythm, slashHeads, vecTimeSig, tempoUnit } };
+  return { importPdf, detectSource, detectPublisher, registerClassifier, PROFILES, _test: { setProfile, previewDocument, meterSample, symbolFeatures, classify, readPage, findStaves, parseSystem, readRhythm, fitMeasure, quantizeBySpacing, restShape, flagCount, isDigit3, fillRatio, findTabRhythm, readTabRhythm, slashHeads, vecTimeSig, tempoUnit } };
 })();
 
 if (typeof module !== 'undefined') module.exports = PdfImport;

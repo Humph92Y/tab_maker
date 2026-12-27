@@ -43,7 +43,7 @@ const TabSpacing = (() => {
     }
     return x;
   }
-  function predict(gaps, cap) {
+  function predict(gaps, cap, printed = false) {
     if (
       typeof SpacingWeights === 'undefined' ||
       cap !== 1920 ||
@@ -53,7 +53,8 @@ const TabSpacing = (() => {
     )
       return null;
     // At most one attack per quarter on average: use extra training on regular beat groupings.
-    const model = gaps.length <= 4 ? SpacingWeights.regular : SpacingWeights.general;
+    const model = gaps.length <= 4 ? SpacingWeights.regular :
+      printed && typeof RhythmWeights !== 'undefined' ? RhythmWeights.print : SpacingWeights.general;
     // Maximize joint log likelihood among possible sixteenth-note totals, not greedy rounding.
     let paths = new Map([[0, { score: 0, ticks: [] }]]);
     for (const row of features(gaps)) {
