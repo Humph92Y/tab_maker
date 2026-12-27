@@ -189,15 +189,26 @@ const PdfImport = (() => {
     return shapes.filter(s => !s.curve && s.w < 1.3 && s.h > 3 && (s.kind === 'S' || s.w < 1.3));
   }
 
+  // 여섯 줄을 가로지르는 스트로크 화살표. 선 길이만으로는 마디선과 구별할 수 없다.
+  function isStrokeArrow(v, tab, texts, shapes, notes) {
+    const {sp, top, bottom} = tab;
+    if (v.cx <= tab.x0 + sp || v.cx >= tab.x1 - sp ||
+        v.y1 > top + 1.5*sp || v.y0 < bottom - 1.5*sp) return false;
+    const nearby = notes.filter(n => n.x > v.cx + .3*sp && n.x < v.cx + 2*sp);
+    if (!nearby.some(n => nearby.some(o => o.s !== n.s && Math.abs(n.x-o.x) < .35*sp))) return false;
+    const atEnd = y => Math.min(Math.abs(y-v.y0), Math.abs(y-v.y1));
+    if (texts.some(t => /^[\uEB78\uEB7C↑↓▲▼]$/.test(t.str) &&
+        Math.abs(t.x + t.w/2 - v.cx) < .22*sp && atEnd(t.y) < sp)) return true;
+    return shapes.some(s => s.kind === 'F' && !s.curve && s.n === 3 &&
+      Math.abs(s.cx-v.cx) < .2*sp && s.w > .28*sp && s.w < 1.2*sp &&
+      s.h > .32*sp && s.h < 1.6*sp &&
+      s.pts?.some(([x,y]) => Math.abs(x-v.cx) < .12*sp && atEnd(y) < .18*sp));
+  }
+
   // ---------- 3. 한 타브 줄(시스템) 해석 ----------
   function parseSystem(tab, stdStaff, texts, shapes, ctx) {
     const sp = tab.sp, tol = sp * 0.55;
     const vs = verticals(shapes);
-    // 마디줄: 타브 줄 위~아래를 거의 다 덮는 세로선
-    let bars = vs.filter(v => v.y0 <= tab.bottom + sp * 0.3 && v.y1 >= tab.top - sp * 0.3 && v.cx > tab.x0 - 3 && v.cx < tab.x1 + 3).map(v => v.cx).sort((a, b) => a - b);
-    const bx = []; bars.forEach(x => { if (!bx.length || x - bx[bx.length - 1] > 4) bx.push(x); else bx[bx.length - 1] = Math.max(bx[bx.length - 1], x); });
-    if (!bx.length || bx[0] > tab.x0 + 8) bx.unshift(tab.x0);
-    if (bx[bx.length - 1] < tab.x1 - 8) bx.push(tab.x1);
     // 프렛 숫자
     const fontHs = [];
     const notes = [];
@@ -217,6 +228,13 @@ const PdfImport = (() => {
     });
     const normalH = med(fontHs);
     notes.forEach(n => n.grace = n.h < normalH * 0.82);
+    // 마디줄: 타브 줄 위~아래를 거의 다 덮는 세로선 중 화살표 제외
+    const bars = vs.filter(v => v.y0 <= tab.bottom + sp * 0.3 && v.y1 >= tab.top - sp * 0.3 &&
+      v.cx > tab.x0 - 3 && v.cx < tab.x1 + 3 && !isStrokeArrow(v, tab, texts, shapes, notes))
+      .map(v => v.cx).sort((a, b) => a - b);
+    const bx = []; bars.forEach(x => { if (!bx.length || x - bx[bx.length - 1] > 4) bx.push(x); else bx[bx.length - 1] = Math.max(bx[bx.length - 1], x); });
+    if (!bx.length || bx[0] > tab.x0 + 8) bx.unshift(tab.x0);
+    if (bx[bx.length - 1] < tab.x1 - 8) bx.push(tab.x1);
     // 마디 나누기 + 박 묶기
     const measures = [];
     for (let i = 0; i + 1 < bx.length; i++) {
@@ -290,10 +308,31 @@ const PdfImport = (() => {
     // 겹세로줄·도돌이표 사이의 좁은 빈칸(음·쉼표 없음)은 마디가 아님. 그 안의 박자표는 다음 마디로 넘김
     const out = [];
     measures.forEach((m, k) => {
+      if (m.beats.length && !m.rests.length && m.beats.every(b => !b.dur && !b.grace)) {
+        m.counts = countGrid(m, tab, texts);
+      }
       if (!m.beats.length && !m.rests.length && m.x1 - m.x0 < tab.sp * 6) { const nx = measures[k + 1]; if (nx && m.tsMark && !nx.tsMark) nx.tsMark = m.tsMark; if (nx && m.sysFirst) nx.sysFirst = true; return; }
       out.push(m);
     });
     return out;
+  }
+
+  // A complete, aligned counting row is stronger evidence than proportional spacing.
+  // No implicit rest at the start, no use of partial rows or vocal staff notes.
+  function countGrid(m, tab, texts) {
+    const sp = tab.sp;
+    const row = texts.filter(t => t.y > tab.top + .15*sp && t.y < tab.top + 2*sp &&
+      t.x + t.w/2 > m.x0 && t.x + t.w/2 < m.x1 && /^[1-4&]$/.test(t.str))
+      .sort((a,b) => (a.x + a.w/2) - (b.x + b.w/2));
+    if (row.map(t => t.str).join('') !== '1&2&3&4&' ||
+        row.some(t => Math.abs(t.y - row[0].y) > .22*sp)) return null;
+    const xs = row.map(t => t.x + t.w/2);
+    const step = (xs[7] - xs[0])/7;
+    if (step <= 0 || xs.some((x,i) => Math.abs(x - xs[0] - step*i) > step*.35)) return null;
+    const pos = m.beats.map(b => xs.findIndex(x => Math.abs(x - b.x) < Math.min(.48*sp, .32*step)));
+    if (pos[0] !== 0 || pos.some((p,i) => i && p <= pos[i-1])) return null;
+    const ticks = pos.map((p,i) => ((pos[i+1] ?? 8)-p)*240);
+    return ticks.every(t => T2D[t]) ? ticks : null;
   }
 
   // Mixed voicings and rhythmic slashes share the TAB's own rhythm.
@@ -1067,7 +1106,7 @@ const PdfImport = (() => {
   // 바꾸는 경우는 (1) 리듬 정보가 아예 없는 마디(간격으로 추측), (2) 길이를 못 읽은 음,
   // (3) 모양이 애매한 쉼표(4분/16분 후보) 중 박자 합에 맞는 쪽 고르기 뿐이고, 모두 이유를 기록한다.
   const tickName = t => { const q = t / 480; return (Math.round(q * 100) / 100) + '박'; };
-  function fitMeasure(m, cap, warnings, label) {
+  function fitMeasure(m, cap, warnings, label, meter) {
     const why = m.why = [];
     if (m.rhythmWarning) { why.push(m.rhythmWarning); m.guessed = true; }
     if (m.beats.some(b => b.tremolo)) {
@@ -1102,7 +1141,22 @@ const PdfImport = (() => {
     const unkB = m.beats.filter(b => !b.grace && !b.dur);
     if (unkB.length && !m.beats.some(b => b.measured)) {
       // 오선보 리듬 정보가 없음(타브만 있는 악보 등): 간격으로 추측
-      if (quantizeBySpacing(items, m, cap)) { m.spaced = true; why.push('오선보 리듬이 없어서 숫자 간격으로 길이를 추측했어요'); }
+      const plain = meter?.[0] === 4 && meter[1] === 4 && !m.rests.length && !m.rhythmWarning &&
+        m.beats.every(b => b.notes?.length && !b.dur && !b.dot && !b.grace && !b.slash &&
+          !b.trip && !b.quint && !b.tremolo && !b.tieFromPrev);
+      const counts = plain && cap === 1920 && m.counts;
+      const ticks = counts || (plain && typeof TabSpacing !== 'undefined' &&
+        TabSpacing.predict(items.map((it,i) => (items[i+1]?.x ?? m.x1) - it.x), cap));
+      if (ticks) {
+        items.forEach(({b},i) => {
+          const [d,dot] = T2D[ticks[i]];
+          b.dur = d; b.dot = !!dot; b.guessDur = true;
+        });
+        m.spaced = true;
+        why.push(counts ? '타브 위에 적힌 박자 숫자와 & 위치로 길이를 추정했어요. 원본과 비교하세요.' :
+          '길이 기호가 없어 학습 모델이 타브 숫자 간격으로 박자를 추정했어요. 원본과 비교하세요.');
+      }
+      else if (quantizeBySpacing(items, m, cap)) { m.spaced = true; why.push('오선보 리듬이 없어서 숫자 간격으로 길이를 추측했어요'); }
       else { unkB.forEach(b => { b.dur = 8; b.guessDur = true; }); why.push('오선보 리듬이 없어서 길이를 8분음표로 임시로 넣었어요'); }
       m.guessed = true; s = sum();
     } else if (unkB.length) {
@@ -1269,7 +1323,7 @@ const PdfImport = (() => {
       // 못갖춘마디(첫 마디가 짧음)
       let pickup = null;
       if (i === 0 && allM.length > 1) { const r = meterSample(m); if (r > 0 && r < cap && !m.rests.length) { pickup = r % 480 === 0 ? [r / 480, 4] : [r / 240, 8]; cap = r; } }
-      fitMeasure(m, cap, warnings, i + 1);
+      fitMeasure(m, cap, warnings, i + 1, curTs);
       if (m.tsWhy) { m.why.push(m.tsWhy); m.guessed = true; }
       // 오선보 빗금 수와 타브 빗금 수가 다르면 확인 필요
       if (m.tabSlashes != null) { const ns = m.beats.filter(b => b.slash).length; if (ns !== m.tabSlashes) { m.why.push(`빗금(리듬 슬래시) 개수가 오선보 ${ns}개, 타브 ${m.tabSlashes}개로 달라요`); m.guessed = true; } }
